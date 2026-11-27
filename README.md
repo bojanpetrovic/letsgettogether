@@ -33,6 +33,12 @@ src/app/globals.css              .game-surface: blocks scroll/zoom/selection for
   Optional power-ups (`src/games/paddle-battle/powerups.ts`) go to whoever hit the ball last: Big paddle, Shrink ray, Deep freeze, Shield, Multi-ball, Extra life.
   In development the live game state is available in the browser console as `window.__paddleBattle`.
 
+- **Boxing** (2 players): each fighter has Punch + Guard for each hand. Punches wind up (watch the glove pull back), guards block the punch from the same side of the screen, raising the guard just before impact parries. Punching drains stamina (tired punches are slower and weaker); taking hits shrinks your buttons and makes them wobble. Dev console: `window.__boxing`.
+
+Sound effects are synthesised with the Web Audio API in `src/lib/sound.ts` (no audio files). Engines push events (`state.events`) and each game's `sounds.ts` turns them into sounds. Sound is unlocked by the Start tap; a mute toggle is on every setup screen and in the pause menu.
+
+Shared building blocks: `src/components/GameShell.tsx` (safe area, wake lock, pause menu, winner screen) and `src/components/SetupUI.tsx` (setup screen frame, option tiles, info cards).
+
 ## Adding a game
 
 1. Create `src/games/<slug>/` with a client component.
