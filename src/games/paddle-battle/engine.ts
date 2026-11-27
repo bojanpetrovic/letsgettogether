@@ -100,6 +100,17 @@ export interface Burst {
 
 export type Phase = "countdown" | "play" | "over";
 
+/** Things that happened this frame, for sound effects. Drained by the UI. */
+export type GameEvent =
+  | { type: "count" }
+  | { type: "serve" }
+  | { type: "paddle"; player: number; speed: number }
+  | { type: "wall" }
+  | { type: "lifeLost"; eliminated: boolean }
+  | { type: "powerup"; kind: PowerUpKind }
+  | { type: "shield" }
+  | { type: "over" };
+
 export interface GameState {
   w: number;
   h: number;
@@ -126,6 +137,7 @@ export interface GameState {
   nextSpawn: number;
   /** Total paddle hits in the game (handy for tests). */
   totalHits: number;
+  events: GameEvent[];
 }
 
 /* ------------------------------------------------------------------ */
@@ -287,6 +299,7 @@ export function createGame(config: GameConfig, w: number, h: number): GameState 
     shake: 0,
     nextSpawn: FIRST_SPAWN,
     totalHits: 0,
+    events: [{ type: "count" }],
   };
   s.players = PLAYER_STYLES.slice(0, config.players).map((style, index) => {
     const mid = sideLength(s, style.side) / 2;
@@ -371,6 +384,7 @@ function serve(s: GameState) {
   ];
   s.phase = "play";
   s.firstServe = false;
+  s.events.push({ type: "serve" });
 }
 
 function startCountdown(s: GameState) {
@@ -389,8 +403,10 @@ function loseLife(s: GameState, p: Player) {
     p.alive = false;
     p.effects = { grow: 0, shrink: 0, ice: 0, shield: 0 };
   }
+  s.events.push({ type: "lifeLost", eliminated: !p.alive });
   const alive = s.players.filter((q) => q.alive);
   if (alive.length <= 1) {
+    s.events.push({ type: "over" });
     s.phase = "over";
     s.winner = alive[0]?.index ?? null;
     s.balls = [];
@@ -457,7 +473,11 @@ export function step(s: GameState, dt: number) {
   ageItems(s, dt);
 
   if (s.phase === "countdown") {
+    const before = Math.ceil(s.countdown);
     s.countdown -= dt;
+    if (s.firstServe && s.countdown > 0 && Math.ceil(s.countdown) < before) {
+      s.events.push({ type: "count" });
+    }
     if (s.countdown <= 0) serve(s);
     return;
   }
@@ -487,10 +507,12 @@ export function step(s: GameState, dt: number) {
 function collide(s: GameState, b: Ball) {
   // Edges with nobody defending them are walls.
   for (const side of SIDES) {
-    if (!ownerOf(s, side)) bounceOffEdge(s, b, side);
+    if (!ownerOf(s, side) && bounceOffEdge(s, b, side)) s.events.push({ type: "wall" });
   }
 
-  for (const r of cornerRects(s)) bounceOffRect(b, r);
+  for (const r of cornerRects(s)) {
+    if (bounceOffRect(b, r)) s.events.push({ type: "wall" });
+  }
 
   for (const p of s.players) {
     if (!p.alive) continue;
@@ -528,6 +550,7 @@ function collide(s: GameState, b: Ball) {
       bounceOffEdge(s, b, p.side);
       s.bursts.push({ x: b.x, y: b.y, color: POWERUPS.shield.color, age: 0 });
       toast(s, p, "Saved!", POWERUPS.shield.color);
+      s.events.push({ type: "shield" });
       return;
     }
     if (out) {
@@ -538,7 +561,8 @@ function collide(s: GameState, b: Ball) {
   }
 }
 
-function bounceOffEdge(s: GameState, b: Ball, side: Side) {
+/** Returns true if the ball actually bounced. */
+function bounceOffEdge(s: GameState, b: Ball, side: Side): boolean {
   if (side === "left" && b.x - b.r < 0) {
     b.x = b.r;
     b.vx = Math.abs(b.vx);
@@ -551,7 +575,8 @@ function bounceOffEdge(s: GameState, b: Ball, side: Side) {
   } else if (side === "bottom" && b.y + b.r > s.h) {
     b.y = s.h - b.r;
     b.vy = -Math.abs(b.vy);
-  }
+  } else return false;
+  return true;
 }
 
 function hitPaddle(s: GameState, b: Ball, p: Player, r: Rect) {
@@ -569,6 +594,11 @@ function hitPaddle(s: GameState, b: Ball, p: Player, r: Rect) {
   const speed = Math.min(maxSpeed(s), baseSpeed(s) * Math.pow(1.07, b.hits));
   b.vx = speed * (nx * Math.cos(angle) + tx * Math.sin(angle));
   b.vy = speed * (ny * Math.cos(angle) + ty * Math.sin(angle));
+  s.events.push({
+    type: "paddle",
+    player: p.index,
+    speed: (speed - baseSpeed(s)) / (maxSpeed(s) - baseSpeed(s)),
+  });
 
   // Push the ball out onto the paddle's playing face.
   switch (p.side) {
@@ -594,8 +624,8 @@ function circleHitsRect(b: Ball, r: Rect): boolean {
 }
 
 /** Reflect a ball off a solid rectangle along the axis of least overlap. */
-function bounceOffRect(b: Ball, r: Rect) {
-  if (!circleHitsRect(b, r)) return;
+function bounceOffRect(b: Ball, r: Rect): boolean {
+  if (!circleHitsRect(b, r)) return false;
   const overlapLeft = b.x + b.r - r.x;
   const overlapRight = r.x + r.w - (b.x - b.r);
   const overlapTop = b.y + b.r - r.y;
@@ -619,6 +649,7 @@ function bounceOffRect(b: Ball, r: Rect) {
       b.vy = Math.abs(b.vy);
     }
   }
+  return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -665,6 +696,7 @@ function collect(s: GameState, it: PowerUpItem, b: Ball) {
   s.bursts.push({ x: it.x, y: it.y, color: info.color, age: 0 });
   if (!p.alive) return;
   toast(s, p, info.label, info.color);
+  s.events.push({ type: "powerup", kind: it.kind });
   const others = s.players.filter((q) => q.alive && q !== p);
 
   switch (it.kind) {

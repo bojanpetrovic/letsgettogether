@@ -1,21 +1,21 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
-import { enterFullscreen } from "@/lib/device";
-import { FullscreenTip } from "@/components/FullscreenTip";
+import { useState } from "react";
+import { InfoCard, OptionGroup, SetupScreen } from "@/components/SetupUI";
 import { Arena } from "./Arena";
 import { PLAYER_STYLES, type GameConfig, type PlayerCount } from "./engine";
 import { POWERUP_KINDS, POWERUPS } from "./powerups";
 import { PowerUpIcon } from "./PowerUpIcon";
 
-const LIVES_OPTIONS = [3, 5, 7];
+const PLAYER_OPTIONS = [2, 3, 4] as const;
+const LIVES_OPTIONS = [3, 5, 7] as const;
+const POWERUP_OPTIONS = ["On", "Off"] as const;
 
 export function PaddleBattle() {
   const router = useRouter();
   const [players, setPlayers] = useState<PlayerCount>(2);
-  const [lives, setLives] = useState(5);
+  const [lives, setLives] = useState<number>(5);
   const [powerUps, setPowerUps] = useState(true);
   const [config, setConfig] = useState<GameConfig | null>(null);
 
@@ -29,67 +29,41 @@ export function PaddleBattle() {
     );
   }
 
-  const start = () => {
-    // Must run inside the tap handler for the browser to allow fullscreen.
-    void enterFullscreen();
-    setConfig({ players, lives, powerUps });
-  };
-
   return (
-    <main
-      className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-7 px-5"
-      style={{
-        paddingTop: "calc(env(safe-area-inset-top) + 1.25rem)",
-        paddingBottom: "calc(env(safe-area-inset-bottom) + 1.25rem)",
-      }}
+    <SetupScreen
+      title="Paddle Battle"
+      intro="Everyone guards their own edge of the phone. Miss the ball, lose a life. Last one standing wins."
+      onStart={() => setConfig({ players, lives, powerUps })}
     >
-      <Link href="/" className="self-start text-sm text-white/60 active:text-white">
-        ← All games
-      </Link>
+      <OptionGroup
+        label="Players"
+        options={PLAYER_OPTIONS}
+        value={players}
+        onChange={setPlayers}
+        render={(n) => (
+          <>
+            <SeatPreview players={n} />
+            <span className="text-lg font-bold">{n}</span>
+          </>
+        )}
+      />
 
-      <header>
-        <h1 className="text-4xl font-extrabold tracking-tight">Paddle Battle</h1>
-        <p className="mt-2 text-white/60">
-          Everyone guards their own edge of the phone. Miss the ball, lose a
-          life. Last one standing wins.
-        </p>
-      </header>
+      <OptionGroup
+        label="Lives each"
+        options={LIVES_OPTIONS}
+        value={lives as (typeof LIVES_OPTIONS)[number]}
+        onChange={setLives}
+      />
 
-      <section className="flex flex-col gap-3">
-        <Label>Players</Label>
-        <div className="grid grid-cols-3 gap-3">
-          {([2, 3, 4] as const).map((n) => (
-            <Choice key={n} active={players === n} onClick={() => setPlayers(n)}>
-              <SeatPreview players={n} />
-              <span className="text-lg font-bold">{n}</span>
-            </Choice>
-          ))}
-        </div>
-      </section>
-
-      <section className="flex flex-col gap-3">
-        <Label>Lives each</Label>
-        <div className="grid grid-cols-3 gap-3">
-          {LIVES_OPTIONS.map((n) => (
-            <Choice key={n} active={lives === n} onClick={() => setLives(n)}>
-              <span className="py-1 text-lg font-bold">{n}</span>
-            </Choice>
-          ))}
-        </div>
-      </section>
-
-      <section className="flex flex-col gap-3">
-        <Label>Power-ups</Label>
-        <div className="grid grid-cols-2 gap-3">
-          <Choice active={powerUps} onClick={() => setPowerUps(true)}>
-            <span className="py-1 text-lg font-bold">On</span>
-          </Choice>
-          <Choice active={!powerUps} onClick={() => setPowerUps(false)}>
-            <span className="py-1 text-lg font-bold">Off</span>
-          </Choice>
-        </div>
+      <div className="flex flex-col gap-3">
+        <OptionGroup
+          label="Power-ups"
+          options={POWERUP_OPTIONS}
+          value={powerUps ? "On" : "Off"}
+          onChange={(v) => setPowerUps(v === "On")}
+        />
         {powerUps && (
-          <div className="rounded-2xl bg-white/5 p-4 text-sm text-white/70">
+          <InfoCard>
             <p className="mb-3">
               Hit the ball into a power-up to grab it. The ball glows in the
               colour of whoever touched it last.
@@ -105,12 +79,11 @@ export function PaddleBattle() {
                 </li>
               ))}
             </ul>
-          </div>
+          </InfoCard>
         )}
-      </section>
+      </div>
 
-      <section className="rounded-2xl bg-white/5 p-4 text-sm text-white/70">
-        <p className="mb-2 font-semibold text-white">How to play</p>
+      <InfoCard title="How to play">
         <ul className="flex flex-col gap-1.5">
           <li>Lay the phone flat between you, everyone sitting at their own edge.</li>
           <li>Slide a finger near your edge to move your paddle.</li>
@@ -127,51 +100,8 @@ export function PaddleBattle() {
             </span>
           ))}
         </div>
-      </section>
-
-      <FullscreenTip />
-
-      <button
-        type="button"
-        onClick={start}
-        className="mt-auto rounded-2xl bg-white py-4 text-xl font-extrabold text-background active:scale-[0.98]"
-      >
-        Start
-      </button>
-    </main>
-  );
-}
-
-function Label({ children }: { children: ReactNode }) {
-  return (
-    <h2 className="text-xs font-semibold uppercase tracking-widest text-white/50">
-      {children}
-    </h2>
-  );
-}
-
-function Choice({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
-      className={`flex flex-col items-center gap-2 rounded-2xl border-2 p-3 transition-colors ${
-        active
-          ? "border-white bg-white/10"
-          : "border-white/10 bg-white/[0.03] active:bg-white/10"
-      }`}
-    >
-      {children}
-    </button>
+      </InfoCard>
+    </SetupScreen>
   );
 }
 

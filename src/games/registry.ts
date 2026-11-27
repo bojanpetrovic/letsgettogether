@@ -16,4 +16,11 @@ export const GAMES: GameInfo[] = [
     players: "2–4 players",
     colors: ["#ff4d8d", "#3dd6ff", "#ffd23d", "#7dff6b"],
   },
+  {
+    slug: "boxing",
+    title: "Boxing",
+    tagline: "Punch, guard, parry. Don't punch yourself out.",
+    players: "2 players",
+    colors: ["#ff4d6d", "#3d9bff", "#3d9bff", "#ff4d6d"],
+  },
 ];

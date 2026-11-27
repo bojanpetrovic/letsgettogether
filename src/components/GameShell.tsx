@@ -1,0 +1,167 @@
+"use client";
+
+import { Fragment, useState, type ReactNode } from "react";
+import { useWakeLock } from "@/lib/device";
+import { useMuted } from "@/lib/sound";
+
+export interface Winner {
+  name: string;
+  color: string;
+}
+
+export interface GameControls {
+  /** True while the pause menu or the winner screen is showing. */
+  paused: boolean;
+  pause: () => void;
+  /** Call once when the game is decided. */
+  finish: (winner: Winner) => void;
+}
+
+interface Props {
+  onChangeSetup: () => void;
+  onQuit: () => void;
+  /** Where the pause button sits, so it stays clear of each game's controls. */
+  pauseButton?: "top-left" | "middle-left";
+  /** Renders the game itself. It is remounted on every restart. */
+  children: (controls: GameControls) => ReactNode;
+}
+
+/**
+ * Everything around a running game: full-screen touch surface inside the
+ * safe area, screen wake lock, pause button + menu, winner screen, restart.
+ */
+export function GameShell({
+  onChangeSetup,
+  onQuit,
+  pauseButton = "top-left",
+  children,
+}: Props) {
+  const [round, setRound] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [winner, setWinner] = useState<Winner | null>(null);
+  const [muted, setMuted] = useMuted();
+
+  useWakeLock(true);
+
+  const restart = () => {
+    setWinner(null);
+    setPaused(false);
+    setRound((r) => r + 1);
+  };
+
+  return (
+    <div className="game-surface bg-background">
+      {/* Keep the playfield clear of notches and the home indicator. */}
+      <div
+        className="absolute"
+        style={{
+          top: "env(safe-area-inset-top)",
+          bottom: "env(safe-area-inset-bottom)",
+          left: "env(safe-area-inset-left)",
+          right: "env(safe-area-inset-right)",
+        }}
+      >
+        <Fragment key={round}>
+          {children({
+            paused: paused || winner !== null,
+            pause: () => setPaused(true),
+            finish: setWinner,
+          })}
+        </Fragment>
+
+        {winner === null && !paused && (
+          <button
+            type="button"
+            aria-label="Pause"
+            onClick={() => setPaused(true)}
+            className={`absolute left-2 grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white/70 active:bg-white/25 ${
+              pauseButton === "top-left" ? "top-2" : "top-1/2 -translate-y-1/2"
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">
+              <rect x="6" y="5" width="4" height="14" rx="1" />
+              <rect x="14" y="5" width="4" height="14" rx="1" />
+            </svg>
+          </button>
+        )}
+
+        {paused && winner === null && (
+          <Overlay
+            heading="Paused"
+            color="#f1f1f7"
+            actions={[
+              { label: "Resume", primary: true, onClick: () => setPaused(false) },
+              { label: "Restart", onClick: restart },
+              { label: muted ? "Sound: off" : "Sound: on", onClick: () => setMuted(!muted) },
+              { label: "Change setup", onClick: onChangeSetup },
+              { label: "All games", onClick: onQuit },
+            ]}
+          />
+        )}
+
+        {winner !== null && (
+          <Overlay
+            heading={`${winner.name} wins!`}
+            color={winner.color}
+            actions={[
+              { label: "Play again", primary: true, onClick: restart },
+              { label: "Change setup", onClick: onChangeSetup },
+              { label: "All games", onClick: onQuit },
+            ]}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface Action {
+  label: string;
+  onClick: () => void;
+  primary?: boolean;
+}
+
+/**
+ * Players sit on opposite sides, so the heading is shown twice:
+ * upright for the bottom half and flipped for the top half.
+ */
+function Overlay({
+  heading,
+  color,
+  actions,
+}: {
+  heading: string;
+  color: string;
+  actions: Action[];
+}) {
+  return (
+    <div className="absolute inset-0 flex flex-col bg-background/80 backdrop-blur-sm">
+      <div className="flex flex-1 rotate-180 items-center justify-center">
+        <h2 className="text-4xl font-extrabold tracking-tight" style={{ color }}>
+          {heading}
+        </h2>
+      </div>
+      <div className="flex flex-1 flex-col items-center justify-start gap-6 px-6">
+        <h2 className="text-4xl font-extrabold tracking-tight" style={{ color }}>
+          {heading}
+        </h2>
+        <div className="flex w-full max-w-xs flex-col gap-3">
+          {actions.map((a) => (
+            <button
+              key={a.label}
+              type="button"
+              onClick={a.onClick}
+              className={
+                a.primary
+                  ? "rounded-2xl bg-white py-4 text-lg font-bold text-background active:scale-[0.98]"
+                  : "rounded-2xl bg-white/10 py-3 font-semibold text-white active:bg-white/20"
+              }
+            >
+              {a.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
