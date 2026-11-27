@@ -250,7 +250,8 @@ const DUCK_DAMAGE = 0.7;
 /** How quickly footing takes hold (1/s): instant-ish normally, skating on ice. */
 const GRIP = 16;
 const ICE_GRIP = 1.6;
-const AIR_GRIP = 0.5;
+/** Mid-air steering: almost as responsive as on the ground. */
+const AIR_GRIP = 9;
 /** Round obstacles: collision radius (tiles). */
 const ROUND: Partial<Record<Tile, number>> = { o: 0.4, Y: 0.3, L: 0.14 };
 const SHIELD_TIME = 2;
@@ -548,7 +549,7 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
   c.switchWeapon = c.jump = c.duck = false;
 
   // Move: the stick sets where you want to go; footing decides how fast
-  // you get there (ice is slippery, and in the air you're committed).
+  // you get there (ice is slippery; you can still steer in the air).
   let mx = c.move.x;
   let my = c.move.y;
   const mag = Math.hypot(mx, my);
@@ -564,7 +565,8 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
     (wading ? WATER_SLOW : 1) *
     (here === "H" ? LADDER_SLOW : 1) *
     (p.duck ? DUCK_SPEED : 1) *
-    (ice ? 1.15 : 1);
+    (ice ? 1.15 : 1) *
+    (p.air > 0 ? 1.15 : 1);
   const grip = p.air > 0 ? AIR_GRIP : ice ? ICE_GRIP : GRIP;
   const k = Math.min(1, grip * dt);
   p.vx += (mx * speed - p.vx) * k;
