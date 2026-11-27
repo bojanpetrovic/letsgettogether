@@ -12,6 +12,7 @@ import {
   setGuard,
   step,
   type FightConfig,
+  type ButtonKind,
   type FightState,
   type HandIndex,
 } from "./engine";
@@ -41,16 +42,28 @@ export function Ring({ config, onChangeSetup, onQuit }: Props) {
   );
 }
 
-/** A finger currently holding a Guard button. */
-interface GuardFinger {
+/**
+ * A finger held on a button. Guard stays up while it's held; and whichever
+ * button it's on, leaning it off-centre steps the boxer that way.
+ */
+interface Finger {
   fighter: number;
   hand: HandIndex;
+  kind: ButtonKind;
   x: number;
   y: number;
+  /** Where on the button it first touched: leaning is measured from there. */
+  ox: number;
+  oy: number;
 }
 
 /** How far a held finger may be from its (wobbling) Guard button before slipping off. */
-const GRIP = 1.35;
+const GRIP = 1.6;
+/** Leaning: ignored within this much of the centre, full speed from FULL_LEAN out (× radius). */
+const LEAN_DEADZONE = 0.25;
+const FULL_LEAN = 0.9;
+/** A finger that wanders this far from its button stops counting. */
+const LEAN_LOST = 2.6;
 
 function Fight({
   config,
@@ -83,7 +96,7 @@ function Fight({
     let last = performance.now();
     let reported = false;
     let lastLanded = 0;
-    const guards = new Map<number, GuardFinger>();
+    const fingers = new Map<number, Finger>();
 
     const fit = () => {
       const rect = canvas.getBoundingClientRect();
@@ -114,17 +127,25 @@ function Fight({
       if (!hit) return;
       const { fighter, button } = hit;
       if (button.kind === "punch") punch(state, fighter, button.hand);
-      else guards.set(e.pointerId, { fighter, hand: button.hand, x, y });
+      fingers.set(e.pointerId, {
+        fighter,
+        hand: button.hand,
+        kind: button.kind,
+        x,
+        y,
+        ox: x - button.x,
+        oy: y - button.y,
+      });
     };
     const onMove = (e: PointerEvent) => {
-      const g = guards.get(e.pointerId);
+      const g = fingers.get(e.pointerId);
       if (!g) return;
       const { x, y } = point(e);
       g.x = x;
       g.y = y;
     };
     const onUp = (e: PointerEvent) => {
-      guards.delete(e.pointerId);
+      fingers.delete(e.pointerId);
     };
     const block = (e: Event) => e.preventDefault();
 
@@ -141,26 +162,47 @@ function Fight({
     document.addEventListener("visibilitychange", onHidden);
 
     /**
-     * A guard is up while a finger stays on its Guard button. Wobbling buttons
-     * can slide out from under the finger, which drops the guard.
+     * A guard is up while a finger stays on its Guard button (wobbling buttons
+     * can slide out from under the finger, which drops the guard). Every held
+     * finger also leans: its offset from its button's centre steps the boxer.
      */
-    const syncGuards = (s: FightState) => {
+    const syncFingers = (s: FightState) => {
       const want = [
         [false, false],
         [false, false],
       ];
-      for (const [id, g] of guards) {
-        const b = buttonsFor(s, g.fighter).find(
-          (b) => b.kind === "guard" && b.hand === g.hand,
-        )!;
-        if (Math.hypot(b.x - g.x, b.y - g.y) > b.r * GRIP) {
-          guards.delete(id); // slipped off: must press again
+      const lean = [
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+      ];
+      for (const [id, g] of fingers) {
+        const b = buttonsFor(s, g.fighter).find((b) => b.kind === g.kind && b.hand === g.hand)!;
+        const off = Math.hypot(g.x - b.x, g.y - b.y);
+        if (g.kind === "guard" && off > b.r * GRIP) {
+          fingers.delete(id); // slipped off: must press again
           continue;
         }
-        want[g.fighter][g.hand] = true;
+        if (off > b.r * LEAN_LOST) {
+          fingers.delete(id);
+          continue;
+        }
+        if (g.kind === "guard") want[g.fighter][g.hand] = true;
+        // Lean = how far the finger has slid since it touched down.
+        const dx = g.x - b.x - g.ox;
+        const dy = g.y - b.y - g.oy;
+        const d = Math.hypot(dx, dy);
+        if (d > b.r * LEAN_DEADZONE) {
+          const k = Math.min(1, (d - b.r * LEAN_DEADZONE) / (b.r * (FULL_LEAN - LEAN_DEADZONE)));
+          lean[g.fighter].x += (dx / d) * k;
+          lean[g.fighter].y += (dy / d) * k;
+        }
       }
-      for (const i of [0, 1])
+      for (const i of [0, 1]) {
         for (const h of [0, 1] as HandIndex[]) setGuard(s, i, h, want[i][h]);
+        // Two thumbs leaning the same way don't go faster than one.
+        const m = Math.hypot(lean[i].x, lean[i].y);
+        s.move[i] = m > 1 ? { x: lean[i].x / m, y: lean[i].y / m } : lean[i];
+      }
     };
 
     const frame = (now: number) => {
@@ -170,7 +212,7 @@ function Fight({
       last = now;
       if (state) {
         if (!pausedRef.current) {
-          syncGuards(state);
+          syncFingers(state);
           step(state, dt);
           try {
             playFightEvents(state.events);

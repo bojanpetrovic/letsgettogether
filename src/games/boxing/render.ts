@@ -14,6 +14,7 @@ import {
   type Hand,
   type HandIndex,
   RECOVER,
+  REACH,
 } from "./engine";
 
 const BG = "#0b0b1a";
@@ -38,6 +39,7 @@ export function drawFight(ctx: CanvasRenderingContext2D, s: FightState, now: num
       Math.max(extension(a.hands[0]), extension(a.hands[1])) -
       Math.max(extension(b.hands[0]), extension(b.hands[1])),
   );
+  drawFootwork(ctx, s);
   for (const f of order) drawFighter(ctx, s, f, now);
   drawSparks(ctx, s);
   drawTexts(ctx, s);
@@ -224,6 +226,34 @@ function drawRing(ctx: CanvasRenderingContext2D, s: FightState, now: number) {
   ctx.restore();
 }
 
+/** A faint arrow on the canvas showing which way each boxer is stepping. */
+function drawFootwork(ctx: CanvasRenderingContext2D, s: FightState) {
+  if (s.phase !== "fight") return;
+  const u = ringUnit(s);
+  for (const f of s.fighters) {
+    const m = s.move[f.index];
+    const k = Math.min(1, Math.hypot(m.x, m.y));
+    if (k < 0.1) continue;
+    const a = Math.atan2(m.y, m.x);
+    const p = s.stage.pos[f.index];
+    ctx.save();
+    ctx.translate(p.x + Math.cos(a) * u * 0.17, p.y + Math.sin(a) * u * 0.17);
+    ctx.rotate(a);
+    ctx.globalAlpha = 0.25 + 0.35 * k;
+    ctx.fillStyle = f.color;
+    for (const off of [0, u * 0.045]) {
+      ctx.beginPath();
+      ctx.moveTo(off + u * 0.035, 0);
+      ctx.lineTo(off - u * 0.02, -u * 0.035);
+      ctx.lineTo(off - u * 0.005, 0);
+      ctx.lineTo(off - u * 0.02, u * 0.035);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
 /** Photographers' flashes popping round the apron. */
 function drawFlashes(
   ctx: CanvasRenderingContext2D,
@@ -325,7 +355,8 @@ function glovePos(
   }
   if (hd.phase === "recover") {
     const p = Math.min(1, hd.t / RECOVER);
-    const from: [number, number] = hd.outcome === "hit" ? target : [target[0], target[1] + u * 0.07];
+    const from: [number, number] =
+      hd.outcome === "hit" || hd.outcome === "miss" ? target : [target[0], target[1] + u * 0.07];
     return mix(from, idle, ease(p));
   }
   return idle;
@@ -347,7 +378,8 @@ function drawFighter(ctx: CanvasRenderingContext2D, s: FightState, f: Fighter, n
   const pos = fighterPos(s, f.index);
   const other = fighterPos(s, 1 - f.index);
   const ko = s.phase === "over" && s.winner !== null && s.winner !== f.index;
-  const reach = Math.hypot(other.x - pos.x, other.y - pos.y) - u * 0.1;
+  // Gloves stretch to the opponent's face, or as far as the arm goes.
+  const reach = Math.min(Math.hypot(other.x - pos.x, other.y - pos.y), REACH * u) - u * 0.1;
 
   const ext = [extension(f.hands[0]), extension(f.hands[1])];
   const lean = Math.max(0, ext[0], ext[1]);

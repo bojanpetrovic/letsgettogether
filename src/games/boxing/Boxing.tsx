@@ -30,7 +30,7 @@ export function Boxing() {
   return (
     <SetupScreen
       title="Boxing"
-      intro="Two fighters, one phone. Punch, guard, and don't punch yourself out. First knockout wins."
+      intro="Two fighters, one phone. Punch, guard, move in and out, and don't punch yourself out. First knockout wins."
       onStart={() => setConfig({ hp: LENGTHS[length] })}
     >
       <OptionGroup
@@ -57,6 +57,11 @@ export function Boxing() {
           <li>
             Raise your guard <b className="text-white">just before</b> a punch
             lands to <b className="text-white">Parry</b> and stun your opponent.
+          </li>
+          <li>
+            <b className="text-white">Move</b> by leaning: keep your finger on any button and slide
+            it a little the way you want to step. Punches only land when you&apos;re close enough,
+            so step in to attack and back off to make them miss.
           </li>
         </ul>
       </InfoCard>
