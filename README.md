@@ -33,7 +33,7 @@ src/app/globals.css              .game-surface: blocks scroll/zoom/selection for
   Optional power-ups (`src/games/paddle-battle/powerups.ts`) go to whoever hit the ball last: Big paddle, Shrink ray, Deep freeze, Shield, Multi-ball, Extra life.
   In development the live game state is available in the browser console as `window.__paddleBattle`.
 
-- **Boxing** (2 players): each fighter has Punch + Guard for each hand. Punches wind up (watch the glove pull back), guards block the punch from the same side of the screen, raising the guard just before impact parries. Punching drains stamina (tired punches are slower and weaker); taking hits shrinks your buttons and makes them wobble. Dev console: `window.__boxing`.
+- **Boxing** (2 players): each fighter has Punch + Guard for each hand. Punches wind up (watch the glove pull back), guards block the punch from the same side of the screen, raising the guard just before impact parries. Punching drains stamina (tired punches are slower and weaker); taking hits shrinks your buttons and makes them wobble. Footwork: keep a finger on any button and slide it to step that way; punches only land within reach, so stepping back makes them miss, and clean hits shove the other boxer back. Dev console: `window.__boxing`.
 
 - **Finger Football** (2 players): each player manages a team of two little footballers. Drag one and it runs after your finger (top speed capped); touching empty grass in your half sends your nearest free player there. Running into the ball kicks it (faster run = harder kick), a player standing still traps it, so you can pass and keep goal. Players barge each other aside. First to 3/5/7 goals. Dev console: `window.__football`.
 

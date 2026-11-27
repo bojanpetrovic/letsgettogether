@@ -48,6 +48,10 @@ export function playFightEvents(events: FightEvent[]) {
         sfx.tone({ freq: 220, to: 55, dur: 0.25, vol: 0.25, type: "sawtooth" });
         break;
 
+      case "miss": // swish through thin air
+        sfx.noise({ dur: 0.18, vol: 0.09, filter: "bandpass", freq: 1800, to: 700, q: 1.4 });
+        break;
+
       case "tired": // soft "nope"
         sfx.tone({ freq: 260, to: 180, dur: 0.14, vol: 0.08, type: "triangle" });
         break;

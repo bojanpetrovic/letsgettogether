@@ -45,7 +45,7 @@ export interface Hand {
   /** This raise can still parry (guard had been down long enough before). */
   parryReady: boolean;
   /** How the last punch ended, for the recovery animation. */
-  outcome: "hit" | "blocked" | "parried" | null;
+  outcome: "hit" | "blocked" | "parried" | "miss" | null;
 }
 
 export interface Fighter {
@@ -95,6 +95,7 @@ export type FightEvent =
   | { type: "parry" }
   | { type: "guardBreak" }
   | { type: "tired" }
+  | { type: "miss" }
   | { type: "ko" };
 
 export interface FightState {
@@ -111,8 +112,13 @@ export interface FightState {
   sparks: Spark[];
   shake: number;
   events: FightEvent[];
-  /** Where the boxers stand in the ring (cosmetic only, no effect on hits). */
+  /** Where the boxers stand in the ring. Punches only land within reach. */
   stage: Stage;
+  /**
+   * Where each player is leaning their fingers on the buttons (-1…1 per
+   * axis, screen directions): the boxer steps that way.
+   */
+  move: [Pt, Pt];
 }
 
 export interface Pt {
@@ -181,14 +187,26 @@ export const ringUnit = (s: FightState) => {
   return Math.min(r.w, r.h);
 };
 
-/** Distance between the two boxers' centres (× ring unit). */
-const BOXER_GAP = 0.44;
+/** Where the boxers meet when they walk out at the start (× ring unit apart). */
+const START_GAP = 0.44;
+/** A punch lands only if the boxers' centres are at most this far apart. */
+export const REACH = 0.5;
+/** Closer than this they bump into each other. */
+const MIN_GAP = 0.3;
+/** Footwork speed (ring units per second) at full lean. */
+const STEP_SPEED = 0.55;
 
 /** Where a boxer stands and which way they face (towards the opponent). */
 export function fighterPos(s: FightState, i: number) {
   const me = s.stage.pos[i];
   const other = s.stage.pos[1 - i];
   return { x: me.x, y: me.y, angle: Math.atan2(other.y - me.y, other.x - me.x) };
+}
+
+/** Distance between the two boxers, in ring units. */
+export function boxerGap(s: FightState) {
+  const [a, b] = s.stage.pos;
+  return Math.hypot(b.x - a.x, b.y - a.y) / ringUnit(s);
 }
 
 /** Each boxer's own corner, a little inside the ropes: Red bottom-left, Blue top-right. */
@@ -203,91 +221,85 @@ export function cornerSpots(s: FightState): [Pt, Pt] {
   ];
 }
 
-/**
- * Where the boxers want to be. Even fight: both near the centre, slowly
- * circling. The one losing gets backed towards their own corner, with the
- * one on top standing between them and the middle of the ring.
- */
-function stageTargets(s: FightState): [Pt, Pt] {
-  const r = ringRect(s);
-  const u = ringUnit(s);
-  const gap = BOXER_GAP * u;
-  const c = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
-  const orbit = 0.32 * Math.sin(s.time * 0.45) + 0.12 * Math.sin(s.time * 1.1);
-  // Neutral axis from Red to Blue: pointing up the screen, gently rotating.
-  const ax = Math.sin(orbit);
-  const ay = -Math.cos(orbit);
-  const neutral: [Pt, Pt] = [
-    { x: c.x - (ax * gap) / 2, y: c.y - (ay * gap) / 2 },
-    { x: c.x + (ax * gap) / 2, y: c.y + (ay * gap) / 2 },
-  ];
-  const d = s.stage.dominance;
-  if (Math.abs(d) < 0.02) return neutral;
-
-  const loser = d > 0 ? 1 : 0;
-  const winner = 1 - loser;
-  const k = Math.pow(Math.min(1, Math.abs(d)), 0.8) * 0.85;
-  const corner = cornerSpots(s)[loser];
-  const from = neutral[loser];
-  const lt = { x: from.x + (corner.x - from.x) * k, y: from.y + (corner.y - from.y) * k };
-  // Winner: one gap away from the loser, on the side of the ring's centre.
-  const nx = loser === 0 ? ax : -ax;
-  const ny = loser === 0 ? ay : -ay;
-  let vx = c.x - lt.x;
-  let vy = c.y - lt.y;
-  const l = Math.hypot(vx, vy) || 1;
-  vx /= l;
-  vy /= l;
-  const mix = Math.min(1, k * 1.3);
-  let dx = nx + (vx - nx) * mix;
-  let dy = ny + (vy - ny) * mix;
-  const dl = Math.hypot(dx, dy) || 1;
-  dx /= dl;
-  dy /= dl;
-  const out: [Pt, Pt] = [neutral[0], neutral[1]];
-  out[loser] = lt;
-  out[winner] = { x: lt.x + dx * gap, y: lt.y + dy * gap };
-  return out;
-}
-
 function updateStage(s: FightState, dt: number) {
   const [red, blue] = s.fighters;
   const st = s.stage;
+  const r = ringRect(s);
+  const u = ringUnit(s);
   st.momentum *= Math.exp(-0.45 * dt);
   const hpLead = red.hp / red.maxHp - blue.hp / blue.maxHp;
-  const want =
-    s.phase === "intro" ? 0 : Math.max(-1, Math.min(1, hpLead * 1.6 + st.momentum * 0.6));
+  const want = s.phase === "intro" ? 0 : Math.max(-1, Math.min(1, hpLead * 1.6 + st.momentum * 0.6));
   st.dominance += (want - st.dominance) * Math.min(1, dt * 1.5);
 
-  if (s.phase !== "over") {
-    const targets = stageTargets(s);
-    const follow = Math.min(1, dt * (s.phase === "intro" ? 1.6 : 3));
+  if (s.phase === "intro") {
+    // Walk out of the corners to meet in the middle.
+    const c = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+    const targets = [
+      { x: c.x, y: c.y + (START_GAP * u) / 2 },
+      { x: c.x, y: c.y - (START_GAP * u) / 2 },
+    ];
+    const follow = Math.min(1, dt * 1.6);
     for (const i of [0, 1]) {
       st.pos[i].x += (targets[i].x - st.pos[i].x) * follow;
       st.pos[i].y += (targets[i].y - st.pos[i].y) * follow;
     }
+  } else if (s.phase === "fight") {
+    // Footwork: each player steers their boxer by leaning on the buttons.
+    for (const i of [0, 1]) {
+      const f = s.fighters[i];
+      let { x: mx, y: my } = s.move[i];
+      const m = Math.hypot(mx, my);
+      if (m > 1) {
+        mx /= m;
+        my /= m;
+      }
+      const busy = f.hands.some((h) => h.phase === "windup");
+      const guarding = f.hands.some((h) => h.guard);
+      const speed =
+        f.stun > 0
+          ? 0
+          : STEP_SPEED * u * (busy ? 0.55 : 1) * (guarding ? 0.75 : 1) * (f.stamina < MIN_STAMINA_TO_PUNCH ? 0.7 : 1);
+      st.pos[i].x += mx * speed * dt;
+      st.pos[i].y += my * speed * dt;
+    }
   }
-  // Keep them exactly one gap apart so punches always reach (except while
-  // walking out of their corners at the start).
-  if (s.phase !== "intro") {
-    const [a, b] = st.pos;
-    const gap = BOXER_GAP * ringUnit(s);
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const d = Math.hypot(dx, dy) || 1;
-    const fix = (d - gap) / 2;
-    a.x += (dx / d) * fix;
-    a.y += (dy / d) * fix;
-    b.x -= (dx / d) * fix;
-    b.y -= (dy / d) * fix;
+
+  // They can't walk through each other.
+  const [a, b] = st.pos;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const d = Math.hypot(dx, dy) || 1;
+  if (d < MIN_GAP * u) {
+    const fix = (MIN_GAP * u - d) / 2;
+    a.x -= (dx / d) * fix;
+    a.y -= (dy / d) * fix;
+    b.x += (dx / d) * fix;
+    b.y += (dy / d) * fix;
   }
-  // Stay inside the ropes.
+  clampToRing(s);
+}
+
+/** Stay inside the ropes. */
+function clampToRing(s: FightState) {
   const r = ringRect(s);
   const m = ringUnit(s) * 0.14;
-  for (const p of st.pos) {
+  for (const p of s.stage.pos) {
     p.x = Math.max(r.x + m, Math.min(r.x + r.w - m, p.x));
     p.y = Math.max(r.y + m, Math.min(r.y + r.h - m, p.y));
   }
+}
+
+/** A clean hit (or a block) shoves the defender back a little. */
+function shove(s: FightState, attacker: Fighter, defender: Fighter, amount: number) {
+  const a = s.stage.pos[attacker.index];
+  const b = s.stage.pos[defender.index];
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const d = Math.hypot(dx, dy) || 1;
+  const push = amount * ringUnit(s);
+  b.x += (dx / d) * push;
+  b.y += (dy / d) * push;
+  clampToRing(s);
 }
 
 export interface ButtonLayout {
@@ -394,6 +406,10 @@ export function createFight(config: FightConfig, w: number, h: number): FightSta
     shake: 0,
     events: [{ type: "count" }],
     stage: { pos: [{ x: 0, y: 0 }, { x: 0, y: 0 }], dominance: 0, momentum: 0 },
+    move: [
+      { x: 0, y: 0 },
+      { x: 0, y: 0 },
+    ],
   };
   // They start in their own corners and walk out during the countdown.
   const [redCorner, blueCorner] = cornerSpots(s);
@@ -524,17 +540,27 @@ export function step(s: FightState, dt: number) {
       }
     }
   }
+  // Reach is judged before anyone gets shoved, so a trade stays a trade.
+  const gap = boxerGap(s);
   for (const [f, hand] of landing) {
-    if (s.phase === "fight") land(s, f, hand);
+    if (s.phase === "fight") land(s, f, hand, gap);
   }
 }
 
-function land(s: FightState, attacker: Fighter, hand: HandIndex) {
+function land(s: FightState, attacker: Fighter, hand: HandIndex, gap: number) {
   const defender = s.fighters[1 - attacker.index];
   const hd = attacker.hands[hand];
   // My left fist meets their right guard (same side of the screen).
   const guard = defender.hands[(1 - hand) as HandIndex];
   const target = fighterPos(s, defender.index);
+
+  // Out of reach: the punch hits thin air.
+  if (gap > REACH) {
+    hd.outcome = "miss";
+    say(s, attacker.index, "Miss", "#9a9aab");
+    s.events.push({ type: "miss" });
+    return;
+  }
 
   if (guard.guard) {
     if (guard.parryReady && s.time - guard.guardSince <= PARRY_WINDOW) {
@@ -552,6 +578,7 @@ function land(s: FightState, attacker: Fighter, hand: HandIndex) {
       defender.hp -= BASE_DAMAGE * hd.power * CHIP_FACTOR;
       defender.hpDelay = HP_REGEN_DELAY;
       defender.stamina -= BLOCK_STAMINA_COST;
+      shove(s, attacker, defender, 0.025);
       say(s, defender.index, "Blocked", "#c9c9d9");
       s.events.push({ type: "block" });
     } else {
@@ -592,6 +619,7 @@ function cleanHit(
   defender.knock = 1;
   defender.stun = Math.max(defender.stun, HIT_STAGGER);
   cancelWindups(defender);
+  shove(s, attacker, defender, 0.07 * factor * hd.power);
   attacker.landed += 1;
   s.stage.momentum = Math.max(-1, Math.min(1, s.stage.momentum + (attacker.index === 0 ? 1 : -1) * 0.3 * factor));
   s.events.push({ type: "hit", power: hd.power * factor });
