@@ -32,6 +32,13 @@ interface NoiseOpts {
   delay?: number;
 }
 
+export interface EngineSound {
+  /** speed: 0 (idle) … 1 (top speed). */
+  set(speed: number, throttle: boolean): void;
+  silence(): void;
+  stop(): void;
+}
+
 const STORAGE_KEY = "lgt-muted";
 
 class Sfx {
@@ -134,6 +141,49 @@ class Sfx {
     // Random start point so repeated noises don't sound identical.
     src.start(t, Math.random() * 0.5);
     src.stop(t + dur + 0.05);
+  }
+
+  /**
+   * A continuous engine drone. Returns null until audio is unlocked; call
+   * `set` every frame and `stop` when done. Respects mute.
+   */
+  engine(pitch = 1): EngineSound | null {
+    const ctx = this.ready();
+    if (!ctx) return null;
+    const out = ctx.createGain();
+    out.gain.value = 0;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.Q.value = 3;
+    const a = ctx.createOscillator();
+    a.type = "sawtooth";
+    const b = ctx.createOscillator();
+    b.type = "square";
+    const bGain = ctx.createGain();
+    bGain.gain.value = 0.4;
+    a.connect(filter);
+    b.connect(bGain).connect(filter);
+    filter.connect(out).connect(this.out!);
+    a.start();
+    b.start();
+    return {
+      set: (speed: number, throttle: boolean) => {
+        const t = ctx.currentTime;
+        const s = Math.max(0, Math.min(1.2, speed));
+        const f = (48 + 150 * s + (throttle ? 14 : 0)) * pitch;
+        a.frequency.setTargetAtTime(f, t, 0.05);
+        b.frequency.setTargetAtTime(f * 0.5, t, 0.05);
+        filter.frequency.setTargetAtTime(300 + 1400 * s + (throttle ? 300 : 0), t, 0.05);
+        const vol = this.muted ? 0 : 0.025 + 0.03 * s + (throttle ? 0.02 : 0);
+        out.gain.setTargetAtTime(vol, t, 0.08);
+      },
+      silence: () => out.gain.setTargetAtTime(0, ctx.currentTime, 0.05),
+      stop: () => {
+        out.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
+        a.stop(ctx.currentTime + 0.2);
+        b.stop(ctx.currentTime + 0.2);
+      },
+    };
   }
 
   /** Referee's whistle: a high tone warbled by a fast LFO, plus breath. */
