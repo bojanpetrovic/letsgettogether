@@ -54,6 +54,33 @@ export const TRACKS: TrackDef[] = [
     curve: (t) => [0.62 * sin(t) * (0.45 + 0.75 * cos(t) ** 2), cos(t)],
   },
   { id: "eight", name: "Figure 8", curve: (t) => [1.25 * sin(t) * cos(t), sin(t)] },
+  {
+    id: "overpass",
+    name: "Overpass",
+    // A lopsided figure 8: big sweeping loop, tight little one, one bridge.
+    curve: spline([
+      [0.2, 0.9],
+      [0.6, 0.92],
+      [0.85, 0.8],
+      [0.8, 0.6],
+      [0.55, 0.5],
+      [0.35, 0.35],
+      [0.3, 0.15],
+      [0.55, 0.08],
+      [0.75, 0.2],
+      [0.7, 0.38],
+      [0.5, 0.5],
+      [0.25, 0.62],
+      [0.1, 0.75],
+    ]),
+    smooth: 2,
+  },
+  {
+    id: "pretzel",
+    name: "Pretzel",
+    // Trefoil knot: three crossings, three bridges.
+    curve: (t) => [sin(t) + 2 * sin(2 * t), cos(t) - 2 * cos(2 * t)],
+  },
   { id: "wavy", name: "Wavy", curve: (t) => [cos(t) + 0.05 * cos(5 * t), 0.85 * sin(t) + 0.07 * sin(4 * t)], smooth: 2 },
   {
     id: "heart",
@@ -135,6 +162,13 @@ export interface Track {
   width: number;
   /** A clear patch of grass away from the road (for the start lights). */
   infield: { x: number; y: number };
+  /**
+   * Height of the road at each sample, 0 (ground) … 1 (on a bridge). Where
+   * the road crosses itself one branch rises over the other on a bridge.
+   */
+  elev: number[];
+  /** Sample ranges [from, to] (inclusive, may wrap) that are raised. */
+  bridges: { from: number; to: number }[];
 }
 
 const SAMPLES = 420;
@@ -180,28 +214,32 @@ export function buildTrack(
   // figure-8 crossing, for instance.
   const heading = (i: number) =>
     Math.atan2(y[(i + 1) % SAMPLES] - y[i], x[(i + 1) % SAMPLES] - x[i]);
-  const clearOfOtherParts = (i: number) => {
+  // (Far enough that a bridge's ramps don't reach the starting grid either.)
+  const clearOfOtherParts = (i: number, gap: number) => {
     for (let j = 0; j < SAMPLES; j++) {
       const arc = Math.min(Math.abs(i - j), SAMPLES - Math.abs(i - j)) * step;
-      if (arc > width * 4 && Math.hypot(x[i] - x[j], y[i] - y[j]) < width * 2.5) return false;
+      if (arc > width * 4 && Math.hypot(x[i] - x[j], y[i] - y[j]) < width * gap) return false;
     }
     return true;
   };
   let best = 0;
   let bestTurn = Infinity;
-  for (let i = 0; i < SAMPLES; i++) {
-    if (!clearOfOtherParts(i)) continue;
-    let turn = 0;
-    for (let k = -12; k < 12; k++) {
-      const a = (i + k + SAMPLES) % SAMPLES;
-      let d = heading((a + 1) % SAMPLES) - heading(a);
-      d = Math.atan2(Math.sin(d), Math.cos(d));
-      turn += Math.abs(d);
+  for (const gap of [3.4, 2.5, 0]) {
+    for (let i = 0; i < SAMPLES; i++) {
+      if (gap > 0 && !clearOfOtherParts(i, gap)) continue;
+      let turn = 0;
+      for (let k = -12; k < 12; k++) {
+        const a = (i + k + SAMPLES) % SAMPLES;
+        let d = heading((a + 1) % SAMPLES) - heading(a);
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        turn += Math.abs(d);
+      }
+      if (turn < bestTurn) {
+        bestTurn = turn;
+        best = i;
+      }
     }
-    if (turn < bestTurn) {
-      bestTurn = turn;
-      best = i;
-    }
+    if (bestTurn < Infinity) break;
   }
   x = [...x.slice(best), ...x.slice(0, best)];
   y = [...y.slice(best), ...y.slice(0, best)];
@@ -215,8 +253,56 @@ export function buildTrack(
     dx.push((x[b] - x[a]) / l);
     dy.push((y[b] - y[a]) / l);
   }
-  return { x, y, dx, dy, step, length, width, infield: emptiestSpot(x, y, area) };
+  const { elev, bridges } = bridgesFor(x, y, step, width);
+  return { x, y, dx, dy, step, length, width, infield: emptiestSpot(x, y, area), elev, bridges };
 }
+
+/**
+ * Find where the road crosses itself and lift one branch over the other:
+ * flat on top across the crossing, with a ramp up and down either side.
+ */
+function bridgesFor(x: number[], y: number[], step: number, width: number) {
+  const n = x.length;
+  const arc = (i: number, j: number) => Math.min(Math.abs(i - j), n - Math.abs(i - j)) * step;
+  const cross = (i: number, j: number) => {
+    const [px, py, qx, qy] = [x[i], y[i], x[(i + 1) % n], y[(i + 1) % n]];
+    const [rx, ry, sx, sy] = [x[j], y[j], x[(j + 1) % n], y[(j + 1) % n]];
+    const d = (qx - px) * (sy - ry) - (qy - py) * (sx - rx);
+    if (Math.abs(d) < 1e-9) return false;
+    const t = ((rx - px) * (sy - ry) - (ry - py) * (sx - rx)) / d;
+    const u = ((rx - px) * (qy - py) - (ry - py) * (qx - px)) / d;
+    return t >= 0 && t < 1 && u >= 0 && u < 1;
+  };
+  const crossings: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 2; j < n; j++) {
+      if (arc(i, j) < width * 3 || !cross(i, j)) continue;
+      if (crossings.some(([a, b]) => arc(a, i) < width * 2 && arc(b, j) < width * 2)) continue;
+      crossings.push([i, j]);
+    }
+  }
+  const flat = Math.ceil((width * 1.0) / step);
+  const ramp = Math.ceil((width * 1.8) / step);
+  const reach = flat + ramp;
+  const elev = new Array<number>(n).fill(0);
+  const bridges: { from: number; to: number }[] = [];
+  const passes = crossings.flat();
+  for (const [i, j] of crossings) {
+    // Raise whichever branch keeps its ramps clear of every other crossing.
+    const clear = (c: number) => passes.every((p) => p === i || p === j || arc(c, p) > reach * step);
+    const top = clear(j) || !clear(i) ? j : i;
+    for (let k = -reach; k <= reach; k++) {
+      const idx = (top + k + n) % n;
+      const off = Math.abs(k);
+      const h = off <= flat ? 1 : 1 - smooth((off - flat) / ramp);
+      elev[idx] = Math.max(elev[idx], h);
+    }
+    bridges.push({ from: (top - reach + n) % n, to: (top + reach) % n });
+  }
+  return { elev, bridges };
+}
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /** The point in the area farthest from any road: where the start lights go. */
 function emptiestSpot(x: number[], y: number[], area: { x: number; y: number; w: number; h: number }) {

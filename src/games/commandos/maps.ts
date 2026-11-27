@@ -3,23 +3,37 @@
  *
  * Each map is a 12 × 15 tile grid. Only the top half (rows 0–7, Blue's side)
  * is written out; the bottom half is the same layout rotated 180°, so both
- * sides get exactly the same cover, towers and spawn points.
+ * sides get exactly the same cover, high ground and spawn points.
  *
- * Legend:
+ * Tiles (`top`):
  *   .  open ground
- *   #  wall: tall, blocks movement and every shot
- *   c  wooden crate: low cover, blocks ground-level shots, can be shot apart
- *   s  sandbags: low cover, blocks ground-level shots, indestructible
- *   b  bush: walk in to hide (you fade out until you fire)
- *   T  watchtower deck: raised; shoot over low cover from up here
- *   H  ladder: the only way on or off a tower
+ *   #  wall / building: tall, blocks movement and every shot
+ *   c  wooden crate: low cover, can be shot apart
+ *   s  sandbags (or concrete barriers): low cover, indestructible
  *   x  explosive barrel
- *   ~  water: slow to wade through
+ *   o  rock: round low cover
+ *   Y  tree: round trunk that stops movement and shots
+ *   b  bush: walk in to hide (you fade out until you fire)
+ *   L  lamp post: lights the area at night
+ *   T  watchtower deck: up a ladder, shoot over low cover
+ *   H  ladder: the only way on or off a tower
+ *   ~  water (ice on snow maps: slippery)
  *   2  Blue's start (mirrors to Red's start, 1)
  *   r  respawn point
+ *
+ * Ground height (`heights`, optional, same shape):
+ *   .  normal ground
+ *   1  high ground (hills, dunes, rooftops)
+ *   -  low ground (trenches, underpasses)
+ *   u  ramp / stairs between normal and high ground
+ *   d  ramp down between normal and low ground
+ * You can't walk up or down a drop, only along ramps; jumping lets you hop
+ * down (never up).
  */
 
-export type Tile = "." | "#" | "c" | "s" | "b" | "T" | "H" | "x" | "~";
+export type Tile = "." | "#" | "c" | "s" | "x" | "o" | "Y" | "b" | "L" | "T" | "H" | "~";
+
+export type Theme = "grass" | "jungle" | "city" | "snow" | "desert";
 
 export const COLS = 12;
 export const ROWS = 15;
@@ -28,8 +42,11 @@ export interface MapDef {
   id: string;
   name: string;
   blurb: string;
+  theme: Theme;
+  night?: boolean;
   /** Rows 0–7. Row 7 is the middle row and must read the same reversed. */
   top: string[];
+  heights?: string[];
 }
 
 export const MAPS: MapDef[] = [
@@ -37,6 +54,7 @@ export const MAPS: MapDef[] = [
     id: "village",
     name: "Village",
     blurb: "Houses, crates and a watchtower on each flank.",
+    theme: "grass",
     top: [
       "b...c..r..TT",
       ".##.##....TT",
@@ -52,12 +70,13 @@ export const MAPS: MapDef[] = [
     id: "jungle",
     name: "Jungle",
     blurb: "Thick bushes, a river through the middle, towers in the trees.",
+    theme: "jungle",
     top: [
       "bbb..#..bb.2",
       "b.TT.#.c..b.",
       "..TTH..bb...",
       ".b..s..b.x.b",
-      "...bb..#..bb",
+      "...bbY.#..bb",
       "c#..b.s#.b..",
       ".b..~~~~..r.",
       "~~.b~~~~b.~~",
@@ -67,6 +86,7 @@ export const MAPS: MapDef[] = [
     id: "fortress",
     name: "Fortress",
     blurb: "A walled maze around one big central tower. Fight for the top.",
+    theme: "grass",
     top: [
       "2..s..#...c.",
       ".x.s..#.r.c.",
@@ -76,6 +96,111 @@ export const MAPS: MapDef[] = [
       ".#c.b.###..b",
       "..s.HTT..c..",
       "x.c..TT..c.x",
+    ],
+  },
+  {
+    id: "downtown",
+    name: "Downtown",
+    blurb: "City blocks, rooftops reached by stairs and a sunken underpass.",
+    theme: "city",
+    top: [
+      "2...c....c..",
+      "..L.##..b...",
+      ".x..#....s..",
+      "..........c.",
+      "c..ss..b..L.",
+      "....#....x..",
+      ".b..#..ss...",
+      "..c......c..",
+    ],
+    heights: [
+      "......1111..",
+      "......1111..",
+      "......11u1..",
+      "............",
+      "............",
+      ".---........",
+      ".--d........",
+      "............",
+    ],
+  },
+  {
+    id: "snow",
+    name: "Frozen Pass",
+    blurb: "Pine woods, rocky ridges and a frozen lake you'll slide across.",
+    theme: "snow",
+    top: [
+      "Y..o..b..r.2",
+      "....Y.c..Y..",
+      ".o...~~~..o.",
+      "...Y.~~~....",
+      "c........Y..",
+      "..o.Y..s...o",
+      ".Y.......c..",
+      "o..Y.~~.Y..o",
+    ],
+    heights: [
+      "1111........",
+      "1111........",
+      "11u.........",
+      "............",
+      "........11..",
+      "........1u..",
+      "............",
+      "............",
+    ],
+  },
+  {
+    id: "desert",
+    name: "Dune Fort",
+    blurb: "High dunes, a palm oasis and a dug-in trench by each fort.",
+    theme: "desert",
+    top: [
+      "..o...#...2.",
+      ".b....#..c..",
+      "...Y......o.",
+      "o..~~.##....",
+      "...~~Y...b..",
+      ".c.....s....",
+      "...o....b..c",
+      ".s..o..o..s.",
+    ],
+    heights: [
+      "........1111",
+      "........111u",
+      "............",
+      "............",
+      ".........---",
+      ".........d..",
+      "............",
+      "............",
+    ],
+  },
+  {
+    id: "night",
+    name: "Night Raid",
+    blurb: "Trenches in the dark. Only lamps, torches and gunfire light the way.",
+    theme: "grass",
+    night: true,
+    top: [
+      "..s..b..s..2",
+      ".L..TT....L.",
+      "....TT.c....",
+      "s...H..o..s.",
+      "...c....x...",
+      ".o...L....o.",
+      "...b...c....",
+      "s..o.LL.o..s",
+    ],
+    heights: [
+      "............",
+      "............",
+      "............",
+      "............",
+      "------d.....",
+      "............",
+      "............",
+      "............",
     ],
   },
 ];
@@ -89,35 +214,38 @@ export interface Spawn {
 
 export interface BuiltMap {
   tiles: Tile[];
+  /** Ground height of each tile (see the legend above). */
+  ground: number[];
   spawns: Spawn[];
 }
 
+const HEIGHT: Record<string, number> = { ".": 0, "1": 1, "-": -1, u: 0.5, d: -0.5 };
+
 /** Expand a map's top half into the full, rotationally symmetric grid. */
 export function buildMap(def: MapDef): BuiltMap {
-  const top = def.top;
-  const rows: string[] = [];
-  for (let r = 0; r < ROWS; r++) {
-    if (r < 7) rows.push(top[r]);
-    else if (r === 7) rows.push(top[7]);
-    else {
-      rows.push(
-        [...top[ROWS - 1 - r]]
-          .reverse()
-          .map((ch) => (ch === "2" ? "1" : ch))
-          .join(""),
-      );
+  const mirror = (half: string[], swap = (ch: string) => ch) => {
+    if ([...half[7]].reverse().join("") !== half[7]) throw new Error(`${def.id}: middle row isn't symmetric`);
+    const rows: string[] = [];
+    for (let r = 0; r < ROWS; r++) {
+      if (r <= 7) rows.push(half[r]);
+      else rows.push([...half[ROWS - 1 - r]].reverse().map(swap).join(""));
     }
-  }
+    return rows;
+  };
+  const rows = mirror(def.top, (ch) => (ch === "2" ? "1" : ch));
+  const hrows = mirror(def.heights ?? Array.from({ length: 8 }, () => ".".repeat(COLS)));
   const tiles: Tile[] = [];
+  const ground: number[] = [];
   const spawns: Spawn[] = [];
   rows.forEach((row, y) => {
-    if (row.length !== COLS) throw new Error(`${def.id}: row ${y} is ${row.length} wide`);
+    if (row.length !== COLS || hrows[y].length !== COLS) throw new Error(`${def.id}: row ${y} is the wrong width`);
     [...row].forEach((ch, x) => {
       if (ch === "1" || ch === "2" || ch === "r") {
         spawns.push({ x: x + 0.5, y: y + 0.5, player: ch === "1" ? 0 : ch === "2" ? 1 : null });
         tiles.push(".");
       } else tiles.push(ch as Tile);
+      ground.push(HEIGHT[hrows[y][x]] ?? 0);
     });
   });
-  return { tiles, spawns };
+  return { tiles, ground, spawns };
 }

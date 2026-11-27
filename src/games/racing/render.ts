@@ -1,15 +1,21 @@
 import {
+  bestLap,
+  boxPos,
+  carElev,
   carLength,
   controlsFor,
   currentLap,
+  lapClock,
   position,
   trackArea,
   wrongWay,
   zoneHeight,
   type Car,
+  type ItemKind,
   type RaceState,
   type Rect,
 } from "./engine";
+import type { Track } from "./tracks";
 
 const BG = "#0b0b1a";
 const GRASS = "#1b4a2a";
@@ -20,11 +26,23 @@ const BRAKE = "#ff9f43";
 export function drawRace(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
   ctx.fillStyle = BG;
   ctx.fillRect(0, 0, s.w, s.h);
-  drawCircuit(ctx, s);
+  drawCircuit(ctx, s, now);
+  drawStartGrid(ctx, s);
   drawDust(ctx, s);
-  for (const car of s.cars) drawCar(ctx, s, car);
+  // Ground level first, then bridge decks, then whatever is up on them.
+  drawBoxes(ctx, s, now);
+  for (const o of s.oils) if (s.track.elev[o.idx] < 0.5) drawOil(ctx, s, o);
+  for (const car of s.cars) if (carElev(s, car) === 0) drawCar(ctx, s, car, now);
+  drawBridges(ctx, s);
+  for (const o of s.oils) if (s.track.elev[o.idx] >= 0.5) drawOil(ctx, s, o);
+  for (const car of s.cars) if (carElev(s, car) > 0) drawCar(ctx, s, car, now);
+  drawRockets(ctx, s, now);
+  drawSparks(ctx, s);
+  drawGantry(ctx, s);
+  drawTreeTops(ctx, s);
   drawLights(ctx, s);
   for (const i of [0, 1]) drawZone(ctx, s, i, now);
+  for (const i of [0, 1]) drawNotes(ctx, s, i, now);
 }
 
 /* ------------------------------------------------------------------ */
@@ -39,9 +57,10 @@ function tracePath(ctx: CanvasRenderingContext2D, s: RaceState) {
   ctx.closePath();
 }
 
-function drawCircuit(ctx: CanvasRenderingContext2D, s: RaceState) {
+function drawCircuit(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
   const a = trackArea(s);
   const t = s.track;
+  const sc = sceneryFor(s);
   ctx.save();
   ctx.fillStyle = GRASS;
   ctx.fillRect(a.x, a.y, a.w, a.h);
@@ -49,6 +68,30 @@ function drawCircuit(ctx: CanvasRenderingContext2D, s: RaceState) {
   ctx.fillStyle = "rgba(255,255,255,0.025)";
   const stripe = a.h / 12;
   for (let i = 0; i < 12; i += 2) ctx.fillRect(a.x, a.y + i * stripe, a.w, stripe);
+  // Grass tufts and flowers
+  for (const d of sc.tufts) {
+    ctx.fillStyle = d.flower ? d.color : "rgba(0,0,0,0.12)";
+    ctx.beginPath();
+    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Run-off sand on the outside of the sharpest corners
+  ctx.fillStyle = "#b9a46e";
+  for (const g of sc.gravel) {
+    ctx.beginPath();
+    ctx.ellipse(g.x, g.y, g.rx, g.ry, g.a, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = "rgba(0,0,0,0.08)";
+  for (const g of sc.gravel) {
+    for (let k = 0; k < 10; k++) {
+      const u = noise(g.x + k * 3.7) * 2 - 1;
+      const v = noise(g.y + k * 5.3) * 2 - 1;
+      ctx.fillRect(g.x + u * g.rx * 0.7, g.y + v * g.ry * 0.6, 1.5, 1.5);
+    }
+  }
+  for (const b of sc.trees) drawTreeShadow(ctx, b);
+  if (sc.stand) drawGrandstand(ctx, sc.stand, now);
 
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
@@ -62,10 +105,33 @@ function drawCircuit(ctx: CanvasRenderingContext2D, s: RaceState) {
   ctx.strokeStyle = "#e0303f";
   ctx.stroke();
   ctx.setLineDash([]);
-  // Tarmac
+  // White edge lines, then the tarmac
   ctx.lineWidth = t.width;
+  ctx.strokeStyle = "#e8e8ee";
+  ctx.stroke();
+  ctx.lineWidth = t.width * 0.9;
   ctx.strokeStyle = ASPHALT;
   ctx.stroke();
+  // Darker racing line worn in by tyres
+  ctx.lineWidth = t.width * 0.35;
+  ctx.strokeStyle = "rgba(0,0,0,0.12)";
+  ctx.stroke();
+  // Skid marks into the corners
+  ctx.strokeStyle = "rgba(10,10,14,0.35)";
+  ctx.lineWidth = Math.max(1, t.width * 0.05);
+  for (const m of sc.skids) {
+    ctx.beginPath();
+    for (let k = 0; k < m.n; k++) {
+      const i = (m.i + k) % t.x.length;
+      const x = t.x[i] - t.dy[i] * m.off;
+      const y = t.y[i] + t.dx[i] * m.off;
+      if (k === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  for (const w of sc.tyres) drawTyreStack(ctx, w);
+  tracePath(ctx, s);
   // Centre line
   ctx.lineWidth = Math.max(1, t.width * 0.04);
   ctx.strokeStyle = "rgba(255,255,255,0.22)";
@@ -105,43 +171,105 @@ function drawDust(ctx: CanvasRenderingContext2D, s: RaceState) {
   }
 }
 
-function drawCar(ctx: CanvasRenderingContext2D, s: RaceState, car: Car) {
+function drawCar(ctx: CanvasRenderingContext2D, s: RaceState, car: Car, now: number) {
   const L = carLength(s);
   const W = L * 0.56;
   const ctl = s.controls[car.index];
+  const e = carElev(s, car);
   ctx.save();
   ctx.translate(car.x, car.y);
+  // Nearer the camera up on a bridge.
+  ctx.scale(1 + 0.15 * e, 1 + 0.15 * e);
+  if (car.shield > 0) {
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
+    const blink = car.shield < 1.5 && Math.floor(now / 100) % 2 === 0;
+    if (!blink) {
+      ctx.fillStyle = `rgba(125,211,255,${0.12 + pulse * 0.08})`;
+      ctx.strokeStyle = `rgba(160,225,255,${0.6 + pulse * 0.3})`;
+      ctx.lineWidth = Math.max(1.5, L * 0.07);
+      ctx.beginPath();
+      ctx.arc(0, 0, L * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
   ctx.rotate(car.heading);
-  // Shadow
+  // Shadow (further off when up on a bridge)
   ctx.fillStyle = "rgba(0,0,0,0.35)";
   ctx.beginPath();
-  ctx.roundRect(-L / 2 + 1.5, -W / 2 + 2, L, W, W * 0.3);
+  ctx.roundRect(-L / 2 + 1.5 + e * L * 0.3, -W / 2 + 2 + e * L * 0.3, L, W, W * 0.3);
   ctx.fill();
-  // Wheels
-  ctx.fillStyle = "#0d0d12";
-  for (const [wx, wy] of [
-    [L * 0.28, -W * 0.55],
-    [L * 0.28, W * 0.55],
-    [-L * 0.3, -W * 0.55],
-    [-L * 0.3, W * 0.55],
-  ]) {
-    ctx.fillRect(wx - L * 0.1, wy - W * 0.12, L * 0.2, W * 0.24);
+  if (car.boost > 0) {
+    // Nitro flame out of the back
+    const flick = 0.8 + Math.random() * 0.4;
+    const g = ctx.createLinearGradient(-L / 2, 0, -L / 2 - L * 0.9 * flick, 0);
+    g.addColorStop(0, "rgba(255,255,255,0.95)");
+    g.addColorStop(0.3, "rgba(80,180,255,0.9)");
+    g.addColorStop(1, "rgba(80,120,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(-L / 2, -W * 0.3);
+    ctx.lineTo(-L / 2 - L * 0.9 * flick, 0);
+    ctx.lineTo(-L / 2, W * 0.3);
+    ctx.closePath();
+    ctx.fill();
   }
-  // Body
-  ctx.fillStyle = car.color;
+  // Wheels with silver rims; the front pair turn with the steering wheel.
+  const steer = Math.max(-1, Math.min(1, ctl.wheel / (Math.PI / 2))) * 0.45;
+  for (const [wx, wy, front] of [
+    [L * 0.28, -W * 0.55, true],
+    [L * 0.28, W * 0.55, true],
+    [-L * 0.3, -W * 0.55, false],
+    [-L * 0.3, W * 0.55, false],
+  ] as const) {
+    ctx.save();
+    ctx.translate(wx, wy);
+    if (front) ctx.rotate(steer);
+    ctx.fillStyle = "#0d0d12";
+    ctx.beginPath();
+    ctx.roundRect(-L * 0.11, -W * 0.13, L * 0.22, W * 0.26, W * 0.05);
+    ctx.fill();
+    ctx.fillStyle = "#8a8a96";
+    ctx.fillRect(-L * 0.04, -W * 0.06, L * 0.08, W * 0.12);
+    ctx.restore();
+  }
+  // Rear wing
+  ctx.fillStyle = shade(car.color, -0.45);
+  ctx.fillRect(-L * 0.58, -W * 0.58, L * 0.12, W * 1.16);
+  // Body with a shaded side and a racing stripe
+  const body = ctx.createLinearGradient(0, -W / 2, 0, W / 2);
+  body.addColorStop(0, shade(car.color, 0.25));
+  body.addColorStop(0.5, car.color);
+  body.addColorStop(1, shade(car.color, -0.35));
+  ctx.fillStyle = body;
   ctx.beginPath();
   ctx.roundRect(-L / 2, -W / 2, L, W, W * 0.35);
   ctx.fill();
   ctx.strokeStyle = "rgba(255,255,255,0.7)";
   ctx.lineWidth = Math.max(1, L * 0.05);
   ctx.stroke();
-  // Windscreen + roof
+  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  ctx.fillRect(-L * 0.48, -W * 0.08, L * 0.96, W * 0.16);
+  // Front wing
+  ctx.fillStyle = shade(car.color, -0.45);
+  ctx.beginPath();
+  ctx.roundRect(L * 0.44, -W * 0.56, L * 0.1, W * 1.12, W * 0.06);
+  ctx.fill();
+  // Windscreen, then the driver's helmet in the cockpit
   ctx.fillStyle = "rgba(10,10,25,0.85)";
   ctx.beginPath();
   ctx.roundRect(L * 0.02, -W * 0.32, L * 0.2, W * 0.64, W * 0.12);
   ctx.fill();
-  ctx.fillStyle = "rgba(255,255,255,0.25)";
-  ctx.fillRect(-L * 0.22, -W * 0.28, L * 0.22, W * 0.56);
+  ctx.fillStyle = "#f4f4f4";
+  ctx.beginPath();
+  ctx.arc(-L * 0.1, 0, W * 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = car.color;
+  ctx.fillRect(-L * 0.1 - W * 0.04, -W * 0.2, W * 0.08, W * 0.4);
+  // Headlights
+  ctx.fillStyle = "#fff6c8";
+  ctx.fillRect(L / 2 - L * 0.06, -W * 0.38, L * 0.05, W * 0.16);
+  ctx.fillRect(L / 2 - L * 0.06, W * 0.22, L * 0.05, W * 0.16);
   // Brake lights
   if (ctl.pedal < 0 && s.phase !== "countdown") {
     ctx.fillStyle = "#ff2a2a";
@@ -151,6 +279,657 @@ function drawCar(ctx: CanvasRenderingContext2D, s: RaceState, car: Car) {
     ctx.fillRect(-L / 2 - 0.5, W * 0.18, L * 0.07, W * 0.22);
   }
   ctx.restore();
+  if (car.spin > 0) {
+    // Dizzy stars circling a spun-out car
+    for (let k = 0; k < 3; k++) {
+      const a = now * 0.012 + (k * Math.PI * 2) / 3;
+      drawStar(ctx, car.x + Math.cos(a) * L * 0.75, car.y + Math.sin(a) * L * 0.45 - L * 0.3, L * 0.18, "#ffd23d");
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Start, bridges, items                                               */
+/* ------------------------------------------------------------------ */
+
+/** Painted grid slots behind the line, where the cars line up. */
+function drawStartGrid(ctx: CanvasRenderingContext2D, s: RaceState) {
+  const t = s.track;
+  const n = t.x.length;
+  const L = carLength(s);
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,0.75)";
+  ctx.lineWidth = Math.max(1, t.width * 0.035);
+  for (const row of [0, 1]) {
+    const back = Math.round((L * (1.4 + row * 2.2)) / t.step);
+    const i = (n - back) % n;
+    const nx = -t.dy[i];
+    const ny = t.dx[i];
+    for (const side of [1, -1]) {
+      const off = side * t.width * 0.22;
+      const cx = t.x[i] + nx * off;
+      const cy = t.y[i] + ny * off;
+      const fx = t.dx[i] * L * 0.75;
+      const fy = t.dy[i] * L * 0.75;
+      const hx = nx * t.width * 0.17;
+      const hy = ny * t.width * 0.17;
+      // A bracket: front bar across the slot plus two short sides.
+      ctx.beginPath();
+      ctx.moveTo(cx + fx - hx - t.dx[i] * L * 0.5, cy + fy - hy - t.dy[i] * L * 0.5);
+      ctx.lineTo(cx + fx - hx, cy + fy - hy);
+      ctx.lineTo(cx + fx + hx, cy + fy + hy);
+      ctx.lineTo(cx + fx + hx - t.dx[i] * L * 0.5, cy + fy + hy - t.dy[i] * L * 0.5);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/** START/FINISH gantry over the line, with its own row of lights. */
+function drawGantry(ctx: CanvasRenderingContext2D, s: RaceState) {
+  const t = s.track;
+  const span = t.width * 1.45;
+  const thick = t.width * 0.16;
+  ctx.save();
+  ctx.translate(t.x[0], t.y[0]);
+  ctx.rotate(Math.atan2(t.dy[0], t.dx[0]) + Math.PI / 2);
+  // Shadow, beam, posts
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.fillRect(-span / 2 + thick * 0.6, -thick / 2 + thick * 0.8, span, thick);
+  ctx.fillStyle = "#2c2c38";
+  ctx.fillRect(-span / 2, -thick / 2, span, thick);
+  const sq = thick / 2;
+  for (let k = 0; k * sq < span; k++) {
+    for (const r of [0, 1]) {
+      if ((k + r) % 2) continue;
+      ctx.fillStyle = "#f4f4f4";
+      ctx.fillRect(-span / 2 + k * sq, -thick / 2 + r * sq, Math.min(sq, span - k * sq), sq);
+    }
+  }
+  ctx.fillStyle = "#5a5a68";
+  for (const x of [-span / 2, span / 2]) {
+    ctx.beginPath();
+    ctx.arc(x, 0, thick * 0.75, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Little lights mirroring the big start lights
+  const lit = s.phase === "countdown" ? Math.min(3, 4 - Math.ceil(s.countdown)) : 3;
+  const green = s.phase !== "countdown";
+  for (let k = 0; k < 3; k++) {
+    const on = green ? s.time < 1.5 : k < lit;
+    ctx.fillStyle = on ? (green ? "#3dff7a" : "#ff3344") : "#15151c";
+    ctx.beginPath();
+    ctx.arc((k - 1) * thick * 1.2, 0, thick * 0.32, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Bridge decks: drawn over the road they cross, with a shadow beneath. */
+function drawBridges(ctx: CanvasRenderingContext2D, s: RaceState) {
+  const t = s.track;
+  const n = t.x.length;
+  const W = t.width;
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "butt";
+  for (const b of t.bridges) {
+    const idx: number[] = [];
+    for (let i = b.from; ; i = (i + 1) % n) {
+      idx.push(i);
+      if (i === b.to) break;
+    }
+    const path = (ox: number, oy: number) => {
+      ctx.beginPath();
+      idx.forEach((i, k) => {
+        const e = t.elev[i];
+        const x = t.x[i] + ox * e;
+        const y = t.y[i] + oy * e;
+        if (k === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+    };
+    // Shadow cast on the road below
+    ctx.strokeStyle = "rgba(0,0,0,0.38)";
+    ctx.lineWidth = W * 1.25;
+    path(W * 0.35, W * 0.45);
+    ctx.stroke();
+    // Concrete deck with railings
+    path(0, 0);
+    ctx.strokeStyle = "#4a4a56";
+    ctx.lineWidth = W * 1.36;
+    ctx.stroke();
+    ctx.strokeStyle = "#b4b4c0";
+    ctx.lineWidth = W * 1.24;
+    ctx.stroke();
+    ctx.strokeStyle = "#7b7b88";
+    ctx.lineWidth = W * 1.08;
+    ctx.setLineDash([W * 0.08, W * 0.14]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = ASPHALT;
+    ctx.lineWidth = W * 0.94;
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = Math.max(1, W * 0.04);
+    ctx.setLineDash([W * 0.3, W * 0.35]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+const ITEM_COLORS = ["#ff4d6d", "#ffd23d", "#7dff6b", "#3d9bff", "#c77dff"];
+
+function drawBoxes(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
+  const size = s.track.width * 0.26;
+  for (const [k, b] of s.boxes.entries()) {
+    const grow = b.respawn > 0 ? Math.max(0, 1 - b.respawn / 0.35) : 1;
+    if (b.respawn > 0.35) continue;
+    const p = boxPos(s, b);
+    const c = ITEM_COLORS[(Math.floor(now / 200) + k) % ITEM_COLORS.length];
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.fillStyle = "rgba(0,0,0,0.3)";
+    ctx.fillRect(-size / 2 + 2, -size / 2 + 3, size, size);
+    ctx.rotate(now * 0.002 + k);
+    ctx.scale(grow, grow);
+    ctx.shadowColor = c;
+    ctx.shadowBlur = size * 0.6;
+    ctx.fillStyle = c;
+    ctx.beginPath();
+    ctx.roundRect(-size / 2, -size / 2, size, size, size * 0.2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "rgba(255,255,255,0.85)";
+    ctx.lineWidth = Math.max(1, size * 0.08);
+    ctx.stroke();
+    ctx.rotate(-(now * 0.002 + k));
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `900 ${size * 0.75}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("?", 0, size * 0.04);
+    ctx.restore();
+  }
+}
+
+function drawOil(ctx: CanvasRenderingContext2D, s: RaceState, o: { x: number; y: number; age: number }) {
+  const r = s.track.width * 0.3 * Math.min(1, o.age / 0.25);
+  ctx.save();
+  ctx.translate(o.x, o.y);
+  ctx.globalAlpha = Math.min(1, (25 - o.age) / 2);
+  ctx.fillStyle = "#0b0b0e";
+  ctx.beginPath();
+  for (let k = 0; k <= 10; k++) {
+    const a = (k / 10) * Math.PI * 2;
+    const rr = r * (0.8 + 0.25 * noise(k * 3.1 + o.x));
+    if (k === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+    else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+  // Rainbow sheen
+  const g = ctx.createRadialGradient(-r * 0.2, -r * 0.25, 0, 0, 0, r * 0.8);
+  g.addColorStop(0, "rgba(255,255,255,0.35)");
+  g.addColorStop(0.35, "rgba(120,80,255,0.25)");
+  g.addColorStop(0.65, "rgba(60,220,200,0.18)");
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawRockets(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
+  const L = carLength(s);
+  for (const r of s.rockets) {
+    ctx.save();
+    ctx.translate(r.x, r.y);
+    ctx.rotate(r.heading);
+    // Smoke trail
+    for (let k = 1; k <= 4; k++) {
+      ctx.fillStyle = `rgba(200,200,210,${0.35 - k * 0.07})`;
+      ctx.beginPath();
+      ctx.arc(-L * 0.35 * k - L * 0.2, Math.sin(now * 0.03 + k) * L * 0.06, L * (0.12 + k * 0.04), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = Math.random() < 0.5 ? "#ffd23d" : "#ff9f1c";
+    ctx.beginPath();
+    ctx.moveTo(-L * 0.25, -L * 0.1);
+    ctx.lineTo(-L * 0.55, 0);
+    ctx.lineTo(-L * 0.25, L * 0.1);
+    ctx.fill();
+    ctx.fillStyle = "#dcdce6";
+    ctx.beginPath();
+    ctx.roundRect(-L * 0.28, -L * 0.1, L * 0.5, L * 0.2, L * 0.08);
+    ctx.fill();
+    ctx.fillStyle = "#e0303f";
+    ctx.beginPath();
+    ctx.moveTo(L * 0.22, -L * 0.1);
+    ctx.lineTo(L * 0.38, 0);
+    ctx.lineTo(L * 0.22, L * 0.1);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawSparks(ctx: CanvasRenderingContext2D, s: RaceState) {
+  const r = carLength(s) * 0.09;
+  for (const p of s.sparks) {
+    ctx.globalAlpha = Math.max(0, 1 - p.age / 0.6);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawStar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rr = i % 2 ? r * 0.45 : r;
+    ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** Icon for an item, centred at 0,0, about `r` in radius. */
+function drawItemIcon(ctx: CanvasRenderingContext2D, kind: ItemKind, r: number) {
+  ctx.save();
+  switch (kind) {
+    case "oil":
+      ctx.fillStyle = "#15151a";
+      ctx.strokeStyle = "#c77dff";
+      ctx.lineWidth = r * 0.12;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.8);
+      ctx.bezierCurveTo(r * 0.7, -r * 0.05, r * 0.6, r * 0.75, 0, r * 0.75);
+      ctx.bezierCurveTo(-r * 0.6, r * 0.75, -r * 0.7, -r * 0.05, 0, -r * 0.8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.5)";
+      ctx.beginPath();
+      ctx.arc(-r * 0.18, r * 0.2, r * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    case "nitro":
+      ctx.fillStyle = "#3d9bff";
+      ctx.beginPath();
+      ctx.roundRect(-r * 0.32, -r * 0.45, r * 0.64, r * 1.15, r * 0.2);
+      ctx.fill();
+      ctx.fillStyle = "#dcdce6";
+      ctx.fillRect(-r * 0.15, -r * 0.75, r * 0.3, r * 0.3);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `900 ${r * 0.55}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("N", 0, r * 0.15);
+      break;
+    case "rocket":
+      ctx.rotate(-Math.PI / 4);
+      ctx.fillStyle = "#ff9f1c";
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.5, -r * 0.2);
+      ctx.lineTo(-r * 0.9, 0);
+      ctx.lineTo(-r * 0.5, r * 0.2);
+      ctx.fill();
+      ctx.fillStyle = "#dcdce6";
+      ctx.beginPath();
+      ctx.roundRect(-r * 0.55, -r * 0.22, r * 1.0, r * 0.44, r * 0.15);
+      ctx.fill();
+      ctx.fillStyle = "#e0303f";
+      ctx.beginPath();
+      ctx.moveTo(r * 0.45, -r * 0.22);
+      ctx.lineTo(r * 0.85, 0);
+      ctx.lineTo(r * 0.45, r * 0.22);
+      ctx.fill();
+      break;
+    case "shield":
+      ctx.fillStyle = "#7dd3ff";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = r * 0.1;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.8);
+      ctx.lineTo(r * 0.65, -r * 0.5);
+      ctx.quadraticCurveTo(r * 0.6, r * 0.45, 0, r * 0.82);
+      ctx.quadraticCurveTo(-r * 0.6, r * 0.45, -r * 0.65, -r * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      break;
+  }
+  ctx.restore();
+}
+
+const ITEM_KINDS: ItemKind[] = ["oil", "nitro", "rocket", "shield"];
+const ITEM_NAMES: Record<ItemKind, string> = { oil: "OIL", nitro: "NITRO", rocket: "ROCKET", shield: "SHIELD" };
+
+function drawItemButton(
+  ctx: CanvasRenderingContext2D,
+  b: { x: number; y: number; r: number },
+  car: Car,
+  flipped: boolean,
+  now: number,
+) {
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  if (flipped) ctx.rotate(Math.PI);
+  const ready = car.item !== null && car.rolling <= 0;
+  if (ready) {
+    ctx.shadowColor = car.color;
+    ctx.shadowBlur = b.r * (0.6 + 0.3 * Math.sin(now * 0.01));
+  }
+  ctx.fillStyle = ready ? "#2a2a38" : "#1c1c26";
+  ctx.strokeStyle = ready ? "#ffffff" : hexAlpha(car.color, 0.5);
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, b.r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+  if (car.item) {
+    // While it rolls, flick through the items like a slot machine.
+    const shown = car.rolling > 0 ? ITEM_KINDS[Math.floor(now / 70) % ITEM_KINDS.length] : car.item;
+    drawItemIcon(ctx, shown, b.r * 0.55);
+    if (ready) {
+      ctx.font = `900 ${Math.max(8, b.r * 0.3)}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(ITEM_NAMES[car.item], 0, b.r * 1.35);
+    }
+  } else {
+    ctx.fillStyle = "rgba(255,255,255,0.2)";
+    ctx.font = `900 ${b.r * 0.9}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("?", 0, b.r * 0.05);
+  }
+  ctx.restore();
+}
+
+/** m:ss.t */
+function fmtTime(t: number) {
+  const m = Math.floor(t / 60);
+  const sec = t - m * 60;
+  return `${m}:${sec.toFixed(1).padStart(4, "0")}`;
+}
+
+/** Big messages on the track edge in front of each player: lap times, warnings. */
+function drawNotes(ctx: CanvasRenderingContext2D, s: RaceState, i: number, now: number) {
+  const car = s.cars[i];
+  const a = trackArea(s);
+  let text: string | null = null;
+  let color = "#ffffff";
+  const f = car.lapFlash;
+  if (s.phase === "race" && wrongWay(car)) {
+    if (Math.floor(now / 250) % 2 === 0) {
+      text = "WRONG WAY";
+      color = "#ff4d4d";
+    }
+  } else if (f && f.age < 2.4) {
+    const finalNext = !car.finished && currentLap(s, car) === s.config.laps && s.config.laps > 1;
+    text = `${f.best && car.lapTimes.length > 1 ? "BEST LAP" : "LAP"} ${fmtTime(f.time)}${finalNext ? " · FINAL LAP" : ""}`;
+    color = f.best && car.lapTimes.length > 1 ? "#ffd23d" : "#ffffff";
+  }
+  if (!text) return;
+  const fs = Math.max(12, Math.min(s.w * 0.05, a.h * 0.05));
+  ctx.save();
+  if (i === 0) ctx.translate(s.w / 2, a.y + a.h - fs * 1.2);
+  else {
+    ctx.translate(s.w / 2, a.y + fs * 1.2);
+    ctx.rotate(Math.PI);
+  }
+  ctx.font = `900 ${fs}px system-ui, sans-serif`;
+  const tw = ctx.measureText(text).width;
+  ctx.fillStyle = "rgba(10,10,20,0.75)";
+  ctx.beginPath();
+  ctx.roundRect(-tw / 2 - fs * 0.6, -fs * 0.75, tw + fs * 1.2, fs * 1.5, fs * 0.75);
+  ctx.fill();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = color;
+  ctx.fillText(text, 0, fs * 0.05);
+  ctx.restore();
+}
+
+/* ------------------------------------------------------------------ */
+/* Scenery (placed once per track, clear of the road)                  */
+/* ------------------------------------------------------------------ */
+
+interface Tree {
+  x: number;
+  y: number;
+  r: number;
+  tone: number;
+}
+interface Scenery {
+  trees: Tree[];
+  tufts: { x: number; y: number; r: number; flower: boolean; color: string }[];
+  gravel: { x: number; y: number; rx: number; ry: number; a: number }[];
+  tyres: { x: number; y: number; a: number; n: number; r: number }[];
+  skids: { i: number; n: number; off: number }[];
+  stand: { x: number; y: number; a: number; len: number; depth: number } | null;
+}
+
+const scenery = new WeakMap<Track, Scenery>();
+
+function sceneryFor(s: RaceState): Scenery {
+  const t = s.track;
+  const cached = scenery.get(t);
+  if (cached) return cached;
+  const a = trackArea(s);
+  const n = t.x.length;
+  /** Distance from a point to the nearest centre-line sample. */
+  const clearance = (x: number, y: number) => {
+    let best = Infinity;
+    for (let i = 0; i < n; i += 2) best = Math.min(best, Math.hypot(t.x[i] - x, t.y[i] - y));
+    return best;
+  };
+  const inside = (x: number, y: number, m: number) =>
+    x > a.x + m && x < a.x + a.w - m && y > a.y + m && y < a.y + a.h - m;
+  const nearLights = (x: number, y: number, m: number) =>
+    Math.hypot(x - t.infield.x, y - t.infield.y) < m;
+  const W = t.width;
+  let seed = 1;
+  const rnd = () => noise(seed++ * 1.618 + t.length * 0.001);
+
+  // Curvature at each sample: sharp corners get gravel, tyres and skid marks.
+  const turn = (i: number) => {
+    const a0 = Math.atan2(t.dy[(i - 6 + n) % n], t.dx[(i - 6 + n) % n]);
+    const a1 = Math.atan2(t.dy[(i + 6) % n], t.dx[(i + 6) % n]);
+    return Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0));
+  };
+  const corners: number[] = [];
+  const curv = Array.from({ length: n }, (_, i) => turn(i));
+  for (let i = 0; i < n; i++) {
+    const c = Math.abs(curv[i]);
+    if (c < 0.5) continue;
+    let peak = true;
+    for (let k = -15; k <= 15 && peak; k++) if (Math.abs(curv[(i + k + n) % n]) > c) peak = false;
+    if (peak && corners.every((j) => Math.min(Math.abs(j - i), n - Math.abs(j - i)) > 30)) corners.push(i);
+  }
+  const gravel: Scenery["gravel"] = [];
+  const tyres: Scenery["tyres"] = [];
+  const skids: Scenery["skids"] = [];
+  for (const i of corners) {
+    // Outside of the corner is opposite to the way it turns.
+    const side = curv[i] > 0 ? -1 : 1;
+    const nx = -t.dy[i] * side;
+    const ny = t.dx[i] * side;
+    const gx = t.x[i] + nx * W * 1.25;
+    const gy = t.y[i] + ny * W * 1.25;
+    const lightsR = Math.min(a.w, a.h) * 0.26;
+    if (inside(gx, gy, W * 0.4) && clearance(gx, gy) > W * 1.0 && !nearLights(gx, gy, lightsR + W))
+      gravel.push({ x: gx, y: gy, rx: W * 1.1, ry: W * 0.45, a: Math.atan2(t.dy[i], t.dx[i]) });
+    const tx = t.x[i] + nx * W * 1.9;
+    const ty = t.y[i] + ny * W * 1.9;
+    if (inside(tx, ty, W * 0.3) && clearance(tx, ty) > W * 1.4 && !nearLights(tx, ty, lightsR + W))
+      tyres.push({ x: tx, y: ty, a: Math.atan2(t.dy[i], t.dx[i]), n: 5, r: W * 0.13 });
+    const len = 26;
+    skids.push({ i: (i - 18 + n) % n, n: len, off: side * W * 0.18 });
+    skids.push({ i: (i - 14 + n) % n, n: len - 6, off: side * W * 0.3 });
+  }
+
+  // Grandstand along the outside of the start straight, if there's room.
+  let stand: Scenery["stand"] = null;
+  const len = W * 3.6;
+  const depth = W * 0.9;
+  for (const side of [1, -1]) {
+    const nx = -t.dy[0] * side;
+    const ny = t.dx[0] * side;
+    const cx = t.x[0] + nx * (W * 1.05 + depth / 2);
+    const cy = t.y[0] + ny * (W * 1.05 + depth / 2);
+    const ok = [-0.5, 0, 0.5].every((u) =>
+      [-0.5, 0.5].every((v) => {
+        const x = cx + t.dx[0] * len * u + nx * depth * v;
+        const y = cy + t.dy[0] * len * u + ny * depth * v;
+        return inside(x, y, 2) && clearance(x, y) > W * 0.75 && !nearLights(x, y, W * 1.5);
+      }),
+    );
+    if (ok) {
+      stand = { x: cx, y: cy, a: Math.atan2(t.dy[0], t.dx[0]) + (side === 1 ? 0 : Math.PI), len, depth };
+      break;
+    }
+  }
+  const inStand = (x: number, y: number, m: number) => {
+    if (!stand) return false;
+    const dx = x - stand.x;
+    const dy = y - stand.y;
+    const u = dx * Math.cos(stand.a) + dy * Math.sin(stand.a);
+    const v = -dx * Math.sin(stand.a) + dy * Math.cos(stand.a);
+    return Math.abs(u) < stand.len / 2 + m && Math.abs(v) < stand.depth / 2 + m;
+  };
+  const blocked = (x: number, y: number, r: number) =>
+    inStand(x, y, r) ||
+    gravel.some((g) => Math.hypot(g.x - x, g.y - y) < g.rx + r) ||
+    tyres.some((w) => Math.hypot(w.x - x, w.y - y) < w.r * 6 + r);
+
+  const trees: Tree[] = [];
+  for (let k = 0; k < 220 && trees.length < 28; k++) {
+    const r = W * (0.35 + rnd() * 0.35);
+    const x = a.x + rnd() * a.w;
+    const y = a.y + rnd() * a.h;
+    if (!inside(x, y, r * 0.5)) continue;
+    if (clearance(x, y) < W * 0.85 + r) continue;
+    if (nearLights(x, y, W * 2.2) || blocked(x, y, r)) continue;
+    if (trees.some((o) => Math.hypot(o.x - x, o.y - y) < (o.r + r) * 0.8)) continue;
+    trees.push({ x, y, r, tone: rnd() });
+  }
+  const tufts: Scenery["tufts"] = [];
+  const flowers = ["#ffd23d", "#ffffff", "#ff9fd0"];
+  for (let k = 0; k < 160; k++) {
+    const x = a.x + rnd() * a.w;
+    const y = a.y + rnd() * a.h;
+    if (clearance(x, y) < W * 0.75) continue;
+    const flower = rnd() < 0.3;
+    tufts.push({ x, y, r: flower ? 1.6 : W * 0.06, flower, color: flowers[k % 3] });
+  }
+  const sc: Scenery = { trees, tufts, gravel, tyres, skids, stand };
+  scenery.set(t, sc);
+  return sc;
+}
+
+function drawTreeShadow(ctx: CanvasRenderingContext2D, b: Tree) {
+  ctx.fillStyle = "rgba(0,0,0,0.25)";
+  ctx.beginPath();
+  ctx.arc(b.x + b.r * 0.3, b.y + b.r * 0.35, b.r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** Tree crowns are drawn over everything on the ground. */
+function drawTreeTops(ctx: CanvasRenderingContext2D, s: RaceState) {
+  for (const b of sceneryFor(s).trees) {
+    const dark = b.tone < 0.5 ? "#1f5a2c" : "#25632f";
+    const light = b.tone < 0.5 ? "#3f8a45" : "#4c9a3f";
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + b.tone * 6;
+      ctx.moveTo(b.x + Math.cos(a) * b.r * 0.45 + b.r * 0.55, b.y + Math.sin(a) * b.r * 0.45);
+      ctx.arc(b.x + Math.cos(a) * b.r * 0.45, b.y + Math.sin(a) * b.r * 0.45, b.r * 0.55, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.fillStyle = light;
+    ctx.beginPath();
+    ctx.arc(b.x - b.r * 0.2, b.y - b.r * 0.2, b.r * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.12)";
+    ctx.beginPath();
+    ctx.arc(b.x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawTyreStack(ctx: CanvasRenderingContext2D, w: Scenery["tyres"][number]) {
+  ctx.save();
+  ctx.translate(w.x, w.y);
+  ctx.rotate(w.a);
+  for (let k = 0; k < w.n; k++) {
+    const x = (k - (w.n - 1) / 2) * w.r * 2.05;
+    ctx.fillStyle = "#15151a";
+    ctx.beginPath();
+    ctx.arc(x, 0, w.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = k % 2 ? "#e0303f" : "#f4f4f4";
+    ctx.lineWidth = w.r * 0.35;
+    ctx.beginPath();
+    ctx.arc(x, 0, w.r * 0.62, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Covered grandstand full of fans, who jump about a bit. */
+function drawGrandstand(ctx: CanvasRenderingContext2D, g: NonNullable<Scenery["stand"]>, now: number) {
+  ctx.save();
+  ctx.translate(g.x, g.y);
+  ctx.rotate(g.a);
+  const L = g.len;
+  const D = g.depth;
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.fillRect(-L / 2 + 3, -D / 2 + 4, L, D);
+  ctx.fillStyle = "#5c5c6c";
+  ctx.fillRect(-L / 2, -D / 2, L, D);
+  // Tiers of seats with fans in them
+  const rows = 3;
+  const fans = ["#ff4d6d", "#3d9bff", "#ffd23d", "#ffffff", "#7dff6b", "#ff9f43"];
+  for (let r = 0; r < rows; r++) {
+    const y = -D / 2 + D * 0.12 + (r * D * 0.76) / rows;
+    ctx.fillStyle = r % 2 ? "#6c6c7e" : "#77778a";
+    ctx.fillRect(-L / 2 + D * 0.05, y, L - D * 0.1, (D * 0.76) / rows - 1);
+    const count = Math.floor(L / (D * 0.16));
+    for (let k = 0; k < count; k++) {
+      const x = -L / 2 + D * 0.12 + (k * (L - D * 0.24)) / (count - 1);
+      const hop = Math.max(0, Math.sin(now * 0.012 + k * 1.7 + r)) * D * 0.025;
+      ctx.fillStyle = fans[(k * 7 + r * 3) % fans.length];
+      ctx.beginPath();
+      ctx.arc(x, y + (D * 0.76) / rows / 2 - hop, D * 0.06, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Striped roof edge on the far side
+  for (let k = 0; k < 8; k++) {
+    ctx.fillStyle = k % 2 ? "#e0303f" : "#f4f4f4";
+    ctx.fillRect(-L / 2 + (k * L) / 8, D / 2 - D * 0.1, L / 8, D * 0.1);
+  }
+  ctx.restore();
+}
+
+/** Deterministic 0–1 noise. */
+function noise(n: number) {
+  const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function shade(hex: string, k: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (c: number) => Math.round(k < 0 ? c * (1 + k) : c + (255 - c) * k);
+  return `rgb(${f((n >> 16) & 255)},${f((n >> 8) & 255)},${f(n & 255)})`;
 }
 
 /** Start lights: three reds come on one by one, then all green with GO! */
@@ -235,26 +1014,23 @@ function drawZone(ctx: CanvasRenderingContext2D, s: RaceState, i: number, now: n
   const pos = position(s, car);
   ctx.fillText(pos === 1 ? "1st" : "2nd", s.w * 0.95, z * 0.1);
 
-  // Warnings in the middle of the HUD row.
-  let note: string | null = null;
-  let noteColor = "#ffffff";
-  if (s.phase === "race" && wrongWay(car)) {
-    note = "WRONG WAY";
-    noteColor = "#ff4d4d";
-  } else if (s.phase === "race" && !car.finished && currentLap(s, car) === s.config.laps && s.config.laps > 1) {
-    note = "FINAL LAP";
-    noteColor = "#ffd23d";
-  }
-  if (note && (note !== "WRONG WAY" || Math.floor(now / 250) % 2 === 0)) {
-    ctx.textAlign = "center";
-    ctx.font = `900 ${fs}px system-ui, sans-serif`;
-    ctx.fillStyle = noteColor;
-    ctx.fillText(note, s.w * 0.5, z * 0.1);
+  // Lap clock in the middle, best lap under the lap counter.
+  ctx.textAlign = "center";
+  ctx.font = `800 ${fs * 1.1}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.fillStyle = car.finished ? "#ffd23d" : "#ffffff";
+  ctx.fillText(fmtTime(s.phase === "countdown" ? 0 : lapClock(s, car)), s.w * 0.5, z * 0.1);
+  const best = bestLap(car);
+  if (best !== null) {
+    ctx.textAlign = "left";
+    ctx.font = `700 ${fs * 0.78}px system-ui, sans-serif`;
+    ctx.fillStyle = "rgba(255,210,61,0.85)";
+    ctx.fillText(`BEST ${fmtTime(best)}`, s.w * 0.05, z * 0.1 + fs * 1.15);
   }
   ctx.restore();
 
   drawWheel(ctx, c.wheel, ctl.wheel + (i === 1 ? Math.PI : 0), ctl.wheelHeld, car.color);
   drawLever(ctx, c.lever, ctl.pedal, i === 1, car.color, car.speed < 0);
+  if (s.config.items) drawItemButton(ctx, c.item, car, i === 1, now);
 }
 
 function drawWheel(

@@ -1,6 +1,9 @@
 import {
+  carried,
   concealed,
   grenadePos,
+  levelAt,
+  shotLevel,
   MAX_ENERGY,
   RADIUS,
   tileAt,
@@ -15,9 +18,9 @@ import {
   type WeaponId,
 } from "./engine";
 import { COLS, ROWS, type Tile } from "./maps";
+import { PALETTES, type Palette } from "./themes";
 
 const BG = "#12121a";
-const GROUND = ["#5b6b3c", "#56663a", "#607040", "#59693b"];
 
 /** One on-screen thumb stick, in screen px. */
 export interface StickView {
@@ -41,9 +44,23 @@ export const stickRadius = (s: { w: number; h: number }) => Math.min(zoneHeight(
 /** Resting spots of a player's two sticks (screen px). */
 export function stickHomes(s: { w: number; h: number }, player: number) {
   const z = zoneHeight(s);
-  const y = z * 0.6;
+  const y = z * 0.64;
   const toScreen = (x: number) => (player === 0 ? { x, y: s.h - z + y } : { x: s.w - x, y: z - y });
   return { move: toScreen(s.w * 0.25), aim: toScreen(s.w * 0.75) };
+}
+
+/** The weapon button in a player's HUD (zone coordinates, then screen). */
+function weaponButtonLocal(s: { w: number; h: number }) {
+  const z = zoneHeight(s);
+  return { x: s.w * 0.55, y: z * 0.03, w: s.w * 0.42, h: z * 0.3 };
+}
+
+export function weaponButton(s: { w: number; h: number }, player: number) {
+  const r = weaponButtonLocal(s);
+  const z = zoneHeight(s);
+  return player === 0
+    ? { x: r.x, y: s.h - z + r.y, w: r.w, h: r.h }
+    : { x: s.w - r.x - r.w, y: z - r.y - r.h, w: r.w, h: r.h };
 }
 
 /* ------------------------------------------------------------------ */
@@ -80,21 +97,17 @@ export function drawBattle(
 /* ------------------------------------------------------------------ */
 
 function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
-  // Ground, water and ladders
+  const pal = PALETTES[s.theme];
+  // Ground
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) {
-      const t = tile(s, x, y);
-      ctx.fillStyle = GROUND[hash(x, y) % GROUND.length];
+      ctx.fillStyle = pal.ground[hash(x, y) % pal.ground.length];
       ctx.fillRect(x, y, 1.01, 1.01);
-      if (hash(x * 7, y * 3) % 5 === 0) {
-        ctx.fillStyle = "rgba(60,45,20,0.22)";
-        ctx.beginPath();
-        ctx.ellipse(x + 0.3 + (hash(x, y * 5) % 5) * 0.1, y + 0.6, 0.18, 0.1, 0, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      if (t === "~") drawWater(ctx, x, y, now);
+      drawGroundDetail(ctx, s, pal, x, y);
     }
   }
+  drawTerrain(ctx, s, pal);
+  drawWaterAll(ctx, s, pal, now);
   for (const m of s.scorch) {
     const g = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r);
     g.addColorStop(0, "rgba(20,16,12,0.55)");
@@ -108,30 +121,39 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
     for (let x = 0; x < COLS; x++) if (tile(s, x, y) === "H") drawLadder(ctx, s, x, y);
   }
 
-  // Low cover
+  // Low cover and round things on the ground
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) {
       const t = tile(s, x, y);
-      if (t === "s") drawSandbags(ctx, x, y);
+      if (t === "s") drawSandbags(ctx, s, pal, x, y);
       else if (t === "c") drawCrate(ctx, x, y, s.crateHp[y * COLS + x]);
       else if (t === "x") drawBarrel(ctx, x, y);
+      else if (t === "o") drawRock(ctx, s, pal, x, y);
+      else if (t === "Y") drawTrunk(ctx, x, y);
+      else if (t === "L") drawLampPost(ctx, x, y);
     }
   }
 
   const onTower = (o: { x: number; y: number }) => tileAt(s, o.x, o.y) === "T";
   for (const g of s.grenades) drawGrenadeShadow(ctx, g);
-  for (const p of s.soldiers) if (p.z < 1) drawSoldier(ctx, s, p, now);
+  for (const p of s.soldiers) if (p.z < 1.5) drawSoldier(ctx, s, p, now);
 
-  // Bushes cover anyone hiding in them; walls stand tall.
+  // Bushes and tree crowns cover anyone under them; walls stand tall.
   for (let y = 0; y < ROWS; y++) {
-    for (let x = 0; x < COLS; x++) if (tile(s, x, y) === "b") drawBush(ctx, s, x, y, now);
+    for (let x = 0; x < COLS; x++) {
+      const t = tile(s, x, y);
+      if (t === "b") drawBush(ctx, s, pal, x, y, now);
+    }
   }
   // Pickups sit on top of bushes so they're never lost in one.
   for (const k of s.pickups) if (!onTower(k)) drawPickup(ctx, k, now);
-  drawWalls(ctx, s);
+  drawWalls(ctx, s, pal);
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) if (tile(s, x, y) === "Y") drawCanopy(ctx, s, pal, x, y, now);
+  }
   drawTowers(ctx, s);
   for (const k of s.pickups) if (onTower(k)) drawPickup(ctx, k, now);
-  for (const p of s.soldiers) if (p.z >= 1) drawSoldier(ctx, s, p, now);
+  for (const p of s.soldiers) if (p.z >= 1.5) drawSoldier(ctx, s, p, now);
 
   for (const p of s.soldiers) drawAimGuide(ctx, s, p);
   drawBullets(ctx, s);
@@ -143,7 +165,507 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
     ctx.fillRect(q.x - q.size / 2, q.y - q.size / 2, q.size, q.size);
   }
   ctx.globalAlpha = 1;
+  if (s.night) drawNight(ctx, s, now);
   drawTexts(ctx, s);
+}
+
+/** Little touches on each ground tile, in the map's style. */
+function drawGroundDetail(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x: number, y: number) {
+  const h = hash(x * 7, y * 3);
+  ctx.fillStyle = pal.speck;
+  switch (s.theme) {
+    case "city":
+      // Paving joints and the odd manhole
+      ctx.strokeStyle = "rgba(0,0,0,0.12)";
+      ctx.lineWidth = 0.02;
+      ctx.strokeRect(x + 0.02, y + 0.02, 0.96, 0.96);
+      if (h % 9 === 0) {
+        ctx.fillStyle = "rgba(20,20,25,0.45)";
+        ctx.beginPath();
+        ctx.arc(x + 0.5, y + 0.5, 0.18, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    case "snow":
+      if (h % 3 === 0) {
+        ctx.beginPath();
+        ctx.ellipse(x + 0.2 + (h % 5) * 0.12, y + 0.4 + (h % 3) * 0.15, 0.22, 0.06, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (h % 4 === 1) {
+        ctx.fillStyle = "rgba(255,255,255,0.9)";
+        ctx.fillRect(x + (h % 7) * 0.13, y + (h % 5) * 0.18, 0.04, 0.04);
+      }
+      break;
+    case "desert":
+      // Wind ripples in the sand
+      ctx.strokeStyle = pal.speck;
+      ctx.lineWidth = 0.03;
+      for (let k = 0; k < 2; k++) {
+        const yy = y + 0.3 + k * 0.4 + (h % 3) * 0.04;
+        ctx.beginPath();
+        ctx.moveTo(x + 0.05, yy);
+        ctx.quadraticCurveTo(x + 0.5, yy - 0.08, x + 0.95, yy);
+        ctx.stroke();
+      }
+      break;
+    default:
+      if (h % 5 === 0) {
+        ctx.beginPath();
+        ctx.ellipse(x + 0.3 + (hash(x, y * 5) % 5) * 0.1, y + 0.6, 0.18, 0.1, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (h % 4 === 1) {
+        // grass tuft
+        ctx.strokeStyle = "rgba(20,50,10,0.35)";
+        ctx.lineWidth = 0.025;
+        const bx = x + 0.2 + (h % 6) * 0.1;
+        const by = y + 0.3 + (h % 4) * 0.12;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx - 0.05, by - 0.12);
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx + 0.05, by - 0.12);
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx, by - 0.14);
+        ctx.stroke();
+      }
+  }
+}
+
+/**
+ * Fill a set of tiles as one shape with rounded outside corners, so regions
+ * (hills, trenches, water) read as natural blobs rather than grids.
+ */
+function regionPath(ctx: CanvasRenderingContext2D, inside: (x: number, y: number) => boolean, r = 0.4) {
+  ctx.beginPath();
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (!inside(x, y)) continue;
+      const out = (dx: number, dy: number) => !inside(x + dx, y + dy);
+      const tl = out(-1, 0) && out(0, -1) ? r : 0;
+      const tr = out(1, 0) && out(0, -1) ? r : 0;
+      const br = out(1, 0) && out(0, 1) ? r : 0;
+      const bl = out(-1, 0) && out(0, 1) ? r : 0;
+      ctx.roundRect(x - 0.005, y - 0.005, 1.01, 1.01, [tl, tr, br, bl]);
+    }
+  }
+}
+
+/** High ground (with a cliff face and shadow), low ground and ramps. */
+function drawTerrain(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette) {
+  const g = (x: number, y: number) =>
+    x < 0 || y < 0 || x >= COLS || y >= ROWS ? 0 : s.ground[y * COLS + x];
+  const high = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && g(x, y) >= 0.75;
+  const low = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && g(x, y) <= -0.75;
+  const city = s.theme === "city";
+
+  // Low ground: sunken floor, darker at the top-left lip where the light can't reach.
+  if (s.ground.some((v) => v <= -0.75)) {
+    regionPath(ctx, low, city ? 0.1 : 0.4);
+    ctx.fillStyle = pal.low;
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if (!low(x, y)) continue;
+        if (!low(x, y - 1)) {
+          const gr = ctx.createLinearGradient(0, y, 0, y + 0.35);
+          gr.addColorStop(0, "rgba(0,0,0,0.45)");
+          gr.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = gr;
+          ctx.fillRect(x, y, 1, 0.35);
+        }
+        if (!low(x - 1, y)) {
+          const gr = ctx.createLinearGradient(x, 0, x + 0.3, 0);
+          gr.addColorStop(0, "rgba(0,0,0,0.35)");
+          gr.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = gr;
+          ctx.fillRect(x, y, 0.3, 1);
+        }
+        if (!city && hash(x, y * 3) % 3 === 0) {
+          // Duckboards along the trench floor
+          ctx.fillStyle = "rgba(120,85,45,0.55)";
+          for (let k = 0; k < 4; k++) ctx.fillRect(x + 0.12 + k * 0.2, y + 0.35, 0.12, 0.3);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  if (s.ground.some((v) => v >= 0.75)) {
+    // Shadow thrown onto the ground, then the cliff face, then the top.
+    ctx.save();
+    ctx.translate(0.14, 0.3);
+    regionPath(ctx, high, city ? 0.06 : 0.45);
+    ctx.fillStyle = "rgba(0,0,0,0.28)";
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.translate(0, 0.2);
+    regionPath(ctx, high, city ? 0.06 : 0.45);
+    ctx.fillStyle = pal.cliff;
+    ctx.fill();
+    ctx.restore();
+    regionPath(ctx, high, city ? 0.06 : 0.45);
+    ctx.fillStyle = pal.high;
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    if (city) {
+      // Rooftop: tar paper, a parapet and some air-con units
+      ctx.strokeStyle = "rgba(255,255,255,0.18)";
+      ctx.lineWidth = 0.08;
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (!high(x, y)) continue;
+          if (!high(x, y - 1)) line(ctx, x, y + 0.04, x + 1, y + 0.04);
+          if (!high(x, y + 1)) line(ctx, x, y + 0.96, x + 1, y + 0.96);
+          if (!high(x - 1, y)) line(ctx, x + 0.04, y, x + 0.04, y + 1);
+          if (!high(x + 1, y)) line(ctx, x + 0.96, y, x + 0.96, y + 1);
+          if (hash(x, y) % 4 === 0 && tile(s, x, y) === ".") {
+            ctx.fillStyle = "#8a8e9c";
+            ctx.fillRect(x + 0.3, y + 0.3, 0.4, 0.3);
+            ctx.strokeStyle = "rgba(0,0,0,0.3)";
+            ctx.lineWidth = 0.03;
+            ctx.beginPath();
+            ctx.arc(x + 0.5, y + 0.45, 0.1, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = "rgba(255,255,255,0.18)";
+            ctx.lineWidth = 0.08;
+          }
+        }
+      }
+    } else {
+      // Sunlit rim along the top-left edges
+      ctx.strokeStyle = "rgba(255,255,255,0.18)";
+      ctx.lineWidth = 0.1;
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (!high(x, y)) continue;
+          if (!high(x, y - 1)) line(ctx, x + 0.1, y + 0.06, x + 0.9, y + 0.06);
+          if (!high(x - 1, y)) line(ctx, x + 0.06, y + 0.1, x + 0.06, y + 0.9);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // Ramps and stairs: a slope from one level to the other.
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const v = g(x, y);
+      if (v !== 0.5 && v !== -0.5) continue;
+      const target = v > 0 ? 1 : -1;
+      const dirs: [number, number][] = [
+        [0, -1],
+        [0, 1],
+        [-1, 0],
+        [1, 0],
+      ];
+      const [dx, dy] = dirs.find(([a, b]) => g(x + a, y + b) === target) ?? [0, -1];
+      const top = v > 0 ? pal.high : pal.low;
+      const bottom = pal.ground[0];
+      const gr = ctx.createLinearGradient(
+        x + 0.5 - dx * 0.5,
+        y + 0.5 - dy * 0.5,
+        x + 0.5 + dx * 0.5,
+        y + 0.5 + dy * 0.5,
+      );
+      gr.addColorStop(0, bottom);
+      gr.addColorStop(1, top);
+      ctx.fillStyle = gr;
+      ctx.fillRect(x, y, 1.01, 1.01);
+      // Steps across the slope
+      ctx.strokeStyle = city ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.18)";
+      ctx.lineWidth = city ? 0.04 : 0.03;
+      for (let k = 1; k < 5; k++) {
+        const t = k / 5;
+        if (dx === 0) line(ctx, x + 0.08, y + t, x + 0.92, y + t);
+        else line(ctx, x + t, y + 0.08, x + t, y + 0.92);
+      }
+      // Chevron pointing uphill
+      ctx.strokeStyle = "rgba(255,255,255,0.55)";
+      ctx.lineWidth = 0.05;
+      ctx.beginPath();
+      const cx = x + 0.5;
+      const cy = y + 0.5;
+      ctx.moveTo(cx - dy * 0.18 - dx * 0.08, cy + dx * 0.18 - dy * 0.08);
+      ctx.lineTo(cx + dx * 0.12, cy + dy * 0.12);
+      ctx.lineTo(cx + dy * 0.18 - dx * 0.08, cy - dx * 0.18 - dy * 0.08);
+      ctx.stroke();
+    }
+  }
+}
+
+function line(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) {
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+}
+
+/** Water as one rounded pool (ice with cracks on snow maps). */
+function drawWaterAll(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, now: number) {
+  const wet = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && tile(s, x, y) === "~";
+  if (!s.tiles.includes("~")) return;
+  const ice = s.theme === "snow";
+  regionPath(ctx, wet, 0.45);
+  ctx.fillStyle = ice ? "rgba(255,255,255,0.6)" : "rgba(0,0,0,0.2)";
+  ctx.save();
+  ctx.translate(0, 0.06);
+  ctx.fill();
+  ctx.restore();
+  regionPath(ctx, wet, 0.45);
+  ctx.fillStyle = pal.water;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  if (ice) {
+    // Sheen and cracks
+    ctx.strokeStyle = "rgba(255,255,255,0.75)";
+    ctx.lineWidth = 0.03;
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if (!wet(x, y)) continue;
+        const h = hash(x, y);
+        ctx.beginPath();
+        ctx.moveTo(x + (h % 5) * 0.2, y);
+        ctx.lineTo(x + 0.5, y + 0.45 + (h % 3) * 0.1);
+        ctx.lineTo(x + 1, y + 0.3 + (h % 4) * 0.15);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(255,255,255,0.25)";
+        ctx.fillRect(x + 0.1, y + 0.15, 0.5, 0.06);
+      }
+    }
+  } else {
+    ctx.strokeStyle = pal.waterLine;
+    ctx.lineWidth = 0.04;
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) {
+        if (!wet(x, y)) continue;
+        for (let k = 0; k < 2; k++) {
+          const yy = y + 0.3 + k * 0.4;
+          const ph = now / 600 + x * 1.3 + k;
+          ctx.beginPath();
+          ctx.moveTo(x + 0.15, yy + Math.sin(ph) * 0.04);
+          ctx.quadraticCurveTo(x + 0.5, yy - 0.08 + Math.sin(ph + 1) * 0.04, x + 0.85, yy + Math.sin(ph + 2) * 0.04);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+  ctx.restore();
+}
+
+function drawRock(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x: number, y: number) {
+  const cx = x + 0.5;
+  const cy = y + 0.5;
+  const h = hash(x, y);
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.beginPath();
+  ctx.ellipse(cx + 0.08, cy + 0.12, 0.42, 0.36, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Lumpy boulder
+  ctx.beginPath();
+  for (let k = 0; k <= 9; k++) {
+    const a = (k / 9) * Math.PI * 2;
+    const r = 0.36 + ((hash(h, k) % 7) / 7) * 0.08;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r * 0.9;
+    if (k === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  const gr = ctx.createRadialGradient(cx - 0.12, cy - 0.15, 0.05, cx, cy, 0.45);
+  gr.addColorStop(0, pal.rock[0]);
+  gr.addColorStop(1, pal.rock[1]);
+  ctx.fillStyle = gr;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(0,0,0,0.35)";
+  ctx.lineWidth = 0.03;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx - 0.1, cy - 0.05);
+  ctx.lineTo(cx + 0.05, cy + 0.1);
+  ctx.stroke();
+  if (s.theme === "snow") {
+    ctx.fillStyle = "#f6f9fc";
+    ctx.beginPath();
+    ctx.ellipse(cx - 0.05, cy - 0.12, 0.26, 0.17, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawTrunk(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.beginPath();
+  ctx.arc(x + 0.58, y + 0.6, 0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#6b4423";
+  ctx.beginPath();
+  ctx.arc(x + 0.5, y + 0.5, 0.26, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** Tree crowns, drawn over soldiers walking underneath. */
+function drawCanopy(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x: number, y: number, now: number) {
+  const cx = x + 0.5;
+  const cy = y + 0.5;
+  const sway = Math.sin(now / 900 + x * 1.7 + y) * 0.03;
+  ctx.save();
+  ctx.globalAlpha = 0.92;
+  ctx.fillStyle = "rgba(0,0,0,0.22)";
+  ctx.beginPath();
+  ctx.arc(cx + 0.25, cy + 0.35, 0.78, 0, Math.PI * 2);
+  ctx.fill();
+  if (s.theme === "snow") {
+    // Pine seen from above: a star of layered branches with snow on top
+    for (let layer = 0; layer < 3; layer++) {
+      const r = 0.82 - layer * 0.24;
+      ctx.fillStyle = layer % 2 ? pal.tree[1] : pal.tree[0];
+      ctx.beginPath();
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2 + layer * 0.2 + sway;
+        const rr = k % 2 ? r * 0.62 : r;
+        ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.75)";
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2 + layer * 0.5;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * r * 0.6, cy + Math.sin(a) * r * 0.6, 0.06, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (s.theme === "desert") {
+    // Palm: fronds radiating out
+    ctx.strokeStyle = pal.tree[0];
+    ctx.lineCap = "round";
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2 + sway;
+      ctx.lineWidth = 0.16;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.quadraticCurveTo(
+        cx + Math.cos(a) * 0.5 - Math.sin(a) * 0.1,
+        cy + Math.sin(a) * 0.5 + Math.cos(a) * 0.1,
+        cx + Math.cos(a) * 0.85,
+        cy + Math.sin(a) * 0.85,
+      );
+      ctx.stroke();
+      ctx.strokeStyle = k % 2 ? pal.tree[1] : pal.tree[0];
+    }
+    ctx.fillStyle = "#8a5a2b";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 0.12, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Leafy crown: a cluster of blobs
+    const blobs = [
+      [0, 0, 0.5],
+      [-0.35, -0.2, 0.38],
+      [0.35, -0.22, 0.36],
+      [-0.3, 0.3, 0.36],
+      [0.32, 0.28, 0.38],
+    ];
+    blobs.forEach(([bx, by, r], k) => {
+      ctx.fillStyle = k % 2 ? pal.tree[1] : pal.tree[0];
+      ctx.beginPath();
+      ctx.arc(cx + bx + sway, cy + by, r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.fillStyle = "rgba(255,255,255,0.12)";
+    ctx.beginPath();
+    ctx.arc(cx - 0.2, cy - 0.25, 0.22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawLampPost(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  const cx = x + 0.5;
+  const cy = y + 0.5;
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.beginPath();
+  ctx.ellipse(cx + 0.25, cy + 0.12, 0.3, 0.08, 0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#3a3a44";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 0.14, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#fff3b0";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 0.08, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+let darkness: HTMLCanvasElement | null = null;
+
+/**
+ * Night: everything is dark except pools of light around lamps, a little
+ * glow round each soldier, muzzle flashes, explosions and rockets.
+ */
+function drawNight(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
+  const px = 18; // darkness map resolution: px per tile (it's soft anyway)
+  const W = COLS * px;
+  const H = ROWS * px;
+  if (!darkness) {
+    darkness = document.createElement("canvas");
+    darkness.width = W;
+    darkness.height = H;
+  }
+  const d = darkness.getContext("2d");
+  if (!d) return;
+  d.setTransform(1, 0, 0, 1, 0, 0);
+  d.globalCompositeOperation = "source-over";
+  d.clearRect(0, 0, W, H);
+  d.fillStyle = "rgba(4,6,24,0.86)";
+  d.fillRect(0, 0, W, H);
+  d.globalCompositeOperation = "destination-out";
+  d.scale(px, px);
+  const light = (x: number, y: number, r: number, a: number) => {
+    const g = d.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(0,0,0,${a})`);
+    g.addColorStop(0.6, `rgba(0,0,0,${a * 0.6})`);
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    d.fillStyle = g;
+    d.beginPath();
+    d.arc(x, y, r, 0, Math.PI * 2);
+    d.fill();
+  };
+  const flicker = (k: number) => 0.92 + 0.08 * Math.sin(now / 90 + k * 3);
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) if (tile(s, x, y) === "L") light(x + 0.5, y + 0.5, 2.7 * flicker(x + y), 0.95);
+  }
+  for (const p of s.soldiers) {
+    if (p.out) continue;
+    light(p.x, p.y, p.duck ? 0.9 : 1.3, 0.7);
+    if (s.time - p.firedAt < 0.12) light(p.x + Math.cos(p.facing) * 0.5, p.y + Math.sin(p.facing) * 0.5, 3, 1);
+  }
+  for (const b of s.blasts) light(b.x, b.y, b.r * 2.6 * (1 - b.age / 0.6) + 0.5, 1);
+  for (const b of s.bullets) light(b.x, b.y, b.weapon === "rocket" ? 1.6 : 0.5, 0.8);
+  for (const k of s.pickups) light(k.x, k.y, 0.7, 0.5);
+  ctx.drawImage(darkness, 0, 0, COLS, ROWS);
+  // Warm glow round the lamps
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (tile(s, x, y) !== "L") continue;
+      const g = ctx.createRadialGradient(x + 0.5, y + 0.5, 0, x + 0.5, y + 0.5, 1.6);
+      g.addColorStop(0, "rgba(255,200,110,0.22)");
+      g.addColorStop(1, "rgba(255,200,110,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x + 0.5, y + 0.5, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
 }
 
 const tile = (s: BattleState, x: number, y: number): Tile => s.tiles[y * COLS + x];
@@ -154,20 +676,6 @@ function hash(x: number, y: number) {
   return Math.abs(h ^ (h >>> 16));
 }
 
-function drawWater(ctx: CanvasRenderingContext2D, x: number, y: number, now: number) {
-  ctx.fillStyle = "#2f6f8f";
-  ctx.fillRect(x, y, 1.01, 1.01);
-  ctx.strokeStyle = "rgba(255,255,255,0.22)";
-  ctx.lineWidth = 0.04;
-  for (let k = 0; k < 2; k++) {
-    const yy = y + 0.3 + k * 0.4;
-    const ph = now / 600 + x * 1.3 + k;
-    ctx.beginPath();
-    ctx.moveTo(x + 0.15, yy + Math.sin(ph) * 0.04);
-    ctx.quadraticCurveTo(x + 0.5, yy - 0.08 + Math.sin(ph + 1) * 0.04, x + 0.85, yy + Math.sin(ph + 2) * 0.04);
-    ctx.stroke();
-  }
-}
 
 function drawLadder(ctx: CanvasRenderingContext2D, s: BattleState, x: number, y: number) {
   // Rungs run across the direction of the tower next to it.
@@ -202,7 +710,31 @@ function shadowRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numb
   ctx.fill();
 }
 
-function drawSandbags(ctx: CanvasRenderingContext2D, x: number, y: number) {
+function drawSandbags(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x: number, y: number) {
+  if (s.theme === "city") {
+    // Concrete barriers with hazard stripes
+    shadowRect(ctx, x + 0.08, y + 0.25, 0.84, 0.5, 0.08);
+    ctx.fillStyle = pal.bags[0];
+    ctx.strokeStyle = "rgba(0,0,0,0.35)";
+    ctx.lineWidth = 0.03;
+    ctx.beginPath();
+    ctx.roundRect(x + 0.08, y + 0.25, 0.84, 0.5, 0.08);
+    ctx.fill();
+    ctx.stroke();
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = "#e0a42b";
+    for (let k = -1; k < 5; k++) {
+      ctx.beginPath();
+      ctx.moveTo(x + 0.08 + k * 0.22, y + 0.75);
+      ctx.lineTo(x + 0.19 + k * 0.22, y + 0.75);
+      ctx.lineTo(x + 0.33 + k * 0.22, y + 0.25);
+      ctx.lineTo(x + 0.22 + k * 0.22, y + 0.25);
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
   shadowRect(ctx, x + 0.05, y + 0.1, 0.9, 0.8, 0.2);
   for (let row = 0; row < 3; row++) {
     const yy = y + 0.12 + row * 0.27;
@@ -210,7 +742,7 @@ function drawSandbags(ctx: CanvasRenderingContext2D, x: number, y: number) {
     for (let k = 0; k < 3; k++) {
       const xx = x + 0.06 + off + k * 0.32;
       if (xx + 0.3 > x + 1) continue;
-      ctx.fillStyle = row === 0 ? "#d9c58f" : "#c9b27a";
+      ctx.fillStyle = row === 0 ? pal.bags[0] : pal.bags[1];
       ctx.strokeStyle = "#8f7a4a";
       ctx.lineWidth = 0.03;
       ctx.beginPath();
@@ -282,7 +814,7 @@ function drawBarrel(ctx: CanvasRenderingContext2D, x: number, y: number) {
   ctx.fillRect(cx - 0.015, cy - 0.06, 0.03, 0.09);
 }
 
-function drawBush(ctx: CanvasRenderingContext2D, s: BattleState, x: number, y: number, now: number) {
+function drawBush(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x: number, y: number, now: number) {
   // Rustle when someone moves through it.
   const inside = s.soldiers.find((p) => !p.out && p.down <= 0 && Math.floor(p.x) === x && Math.floor(p.y) === y);
   const moving = inside && Math.hypot(s.controls[inside.index].move.x, s.controls[inside.index].move.y) > 0.2;
@@ -302,51 +834,89 @@ function drawBush(ctx: CanvasRenderingContext2D, s: BattleState, x: number, y: n
   }
   ctx.fill();
   blobs.forEach(([bx, by, r], k) => {
-    ctx.fillStyle = k % 2 ? "#2f7a35" : "#38893d";
+    ctx.fillStyle = k % 2 ? pal.bush[0] : shade(pal.bush[0], 0.12);
     ctx.beginPath();
     ctx.arc(x + bx + (k % 2 ? wob : -wob), y + by, r, 0, Math.PI * 2);
     ctx.fill();
   });
-  ctx.fillStyle = "rgba(160,230,120,0.35)";
+  // Highlights: snow caps on snow maps, sunlit leaves elsewhere
+  ctx.fillStyle = s.theme === "snow" ? "rgba(255,255,255,0.85)" : s.theme === "desert" ? "rgba(230,210,140,0.35)" : "rgba(160,230,120,0.35)";
   for (const [bx, by, r] of blobs.slice(0, 4)) {
     ctx.beginPath();
-    ctx.arc(x + bx - r * 0.3, y + by - r * 0.3, r * 0.35, 0, Math.PI * 2);
+    ctx.arc(x + bx - r * 0.3, y + by - r * 0.3, r * (s.theme === "snow" ? 0.55 : 0.35), 0, Math.PI * 2);
     ctx.fill();
+  }
+  if (s.theme === "desert") {
+    // Dry twigs poking out
+    ctx.strokeStyle = "rgba(90,60,30,0.6)";
+    ctx.lineWidth = 0.025;
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2 + x;
+      line(ctx, x + 0.5, y + 0.5, x + 0.5 + Math.cos(a) * 0.5, y + 0.5 + Math.sin(a) * 0.5);
+    }
   }
 }
 
-function drawWalls(ctx: CanvasRenderingContext2D, s: BattleState) {
+function drawWalls(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette) {
   const isWall = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && tile(s, x, y) === "#";
-  // Shadows first so they don't fall on neighbouring walls.
+  if (!s.tiles.includes("#")) return;
+  const r = s.theme === "city" ? 0.04 : s.theme === "desert" ? 0.25 : 0.14;
+  // Shadow, then the walls as one shape with softened outside corners.
+  ctx.save();
+  ctx.translate(0.14, 0.2);
+  regionPath(ctx, isWall, r);
   ctx.fillStyle = "rgba(0,0,0,0.35)";
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (isWall(x, y)) ctx.fillRect(x + 0.14, y + 0.18, 1, 1);
+  ctx.fill();
+  ctx.restore();
+  regionPath(ctx, isWall, r);
+  ctx.fillStyle = pal.wall;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) {
       if (!isWall(x, y)) continue;
-      ctx.fillStyle = "#6d6a64";
-      ctx.fillRect(x, y, 1.01, 1.01);
-      // Bricks
-      ctx.strokeStyle = "rgba(0,0,0,0.2)";
-      ctx.lineWidth = 0.03;
-      for (let r = 0; r < 3; r++) {
-        const yy = y + r / 3;
-        ctx.beginPath();
-        ctx.moveTo(x, yy);
-        ctx.lineTo(x + 1, yy);
-        const off = r % 2 ? 0.25 : 0.75;
-        ctx.moveTo(x + off, yy);
-        ctx.lineTo(x + off, yy + 1 / 3);
-        ctx.stroke();
+      const h = hash(x, y);
+      if (s.theme === "city") {
+        // Building: a grid of windows, some lit at night
+        for (let wy = 0; wy < 2; wy++) {
+          for (let wx = 0; wx < 2; wx++) {
+            const lit = s.night && hash(x * 3 + wx, y * 5 + wy) % 3 === 0;
+            ctx.fillStyle = lit ? "#ffe08a" : "rgba(20,30,50,0.6)";
+            ctx.fillRect(x + 0.15 + wx * 0.42, y + 0.15 + wy * 0.42, 0.28, 0.28);
+          }
+        }
+      } else if (s.theme === "desert") {
+        // Adobe: smooth with the odd crack
+        if (h % 3 === 0) {
+          ctx.strokeStyle = "rgba(90,55,20,0.35)";
+          ctx.lineWidth = 0.03;
+          ctx.beginPath();
+          ctx.moveTo(x + 0.2, y + 0.3);
+          ctx.lineTo(x + 0.4, y + 0.5);
+          ctx.lineTo(x + 0.35, y + 0.75);
+          ctx.stroke();
+        }
+      } else {
+        ctx.strokeStyle = "rgba(0,0,0,0.2)";
+        ctx.lineWidth = 0.03;
+        for (let row = 0; row < 3; row++) {
+          const yy = y + row / 3;
+          const off = row % 2 ? 0.25 : 0.75;
+          line(ctx, x, yy, x + 1, yy);
+          line(ctx, x + off, yy, x + off, yy + 1 / 3);
+        }
       }
-      // Lit top edges where the wall ends.
-      ctx.fillStyle = "#8f8b82";
-      if (!isWall(x, y - 1)) ctx.fillRect(x, y, 1.01, 0.1);
+      // Lit top / left edges, darker bottom / right where the wall ends.
+      ctx.fillStyle = pal.wallTop;
+      if (!isWall(x, y - 1)) ctx.fillRect(x, y, 1.01, s.theme === "snow" ? 0.22 : 0.1);
       if (!isWall(x - 1, y)) ctx.fillRect(x, y, 0.08, 1.01);
-      ctx.fillStyle = "#4a4843";
+      ctx.fillStyle = pal.wallDark;
       if (!isWall(x, y + 1)) ctx.fillRect(x, y + 0.9, 1.01, 0.1);
       if (!isWall(x + 1, y)) ctx.fillRect(x + 0.92, y, 0.08, 1.01);
     }
   }
+  ctx.restore();
 }
 
 function drawTowers(ctx: CanvasRenderingContext2D, s: BattleState) {
@@ -412,8 +982,11 @@ const GUN: Record<WeaponId, { len: number; wid: number; color: string }> = {
 function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, now: number) {
   if (p.out && p.down <= 0) return;
   const R = RADIUS;
-  // Drawn a bit larger than the hit circle so they read well on a phone.
-  const up = (p.z >= 1 ? 1.18 : p.z > 0 ? 1.08 : 1) * 1.25;
+  // Drawn a bit larger than the hit circle so they read well on a phone;
+  // bigger the higher they are (towers, hills, mid-jump), smaller ducking.
+  const hop = p.air > 0 ? Math.sin(Math.PI * (1 - p.air / 0.5)) : 0;
+  const up =
+    (p.z >= 1.5 ? 1.18 : p.z >= 0.75 ? 1.1 : p.z <= -0.75 ? 0.94 : 1) * 1.25 * (1 + 0.32 * hop) * (p.duck ? 0.8 : 1);
   ctx.save();
   ctx.translate(p.x, p.y);
 
@@ -446,7 +1019,8 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
   // Shadow (longer when up a tower)
   ctx.fillStyle = "rgba(0,0,0,0.35)";
   ctx.beginPath();
-  ctx.ellipse(p.z >= 1 ? 0.16 : 0.06, p.z >= 1 ? 0.2 : 0.08, R * 1.05, R * 0.95, 0, 0, Math.PI * 2);
+  const lift = (p.z >= 1.5 ? 0.12 : p.z >= 0.75 ? 0.05 : 0) + hop * 0.28;
+  ctx.ellipse(0.06 + lift, 0.08 + lift * 1.2, R * 1.05 * (1 - hop * 0.3), R * 0.95 * (1 - hop * 0.3), 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.rotate(p.facing);
@@ -551,7 +1125,7 @@ function drawAimGuide(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier)
   const dy = Math.sin(p.facing);
   if (p.weapon === "grenade") {
     const w = WEAPONS.grenade;
-    const dist = Math.max(1.2, mag * w.range * (p.z === 1 ? 1.3 : 1));
+    const dist = Math.max(1.2, mag * w.range * (p.z >= 0.75 ? 1.3 : 1));
     const tx = p.x + dx * dist;
     const ty = p.y + dy * dist;
     ctx.fillStyle = "rgba(255,255,255,0.5)";
@@ -572,11 +1146,16 @@ function drawAimGuide(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier)
     return;
   }
   // Ray-march to the first wall.
-  const range = WEAPONS[p.weapon].range * (p.z === 1 ? 1.3 : 1);
+  const level = shotLevel(p.z);
+  const range = WEAPONS[p.weapon].range * (level >= 1 ? 1.3 : 1);
   let len = 0;
   while (len < range) {
     const t = tileAt(s, p.x + dx * len, p.y + dy * len);
-    if (t === "#" || (p.z !== 1 && (t === "c" || t === "s" || t === "x") && len > 0.4)) break;
+    const px = p.x + dx * len;
+    const py = p.y + dy * len;
+    const low = t === "c" || t === "s" || t === "x" || t === "o";
+    if (t === "#" || (low && len > 0.4 && level <= levelAt(s, px, py))) break;
+    if (t === "Y" && Math.hypot(px - Math.floor(px) - 0.5, py - Math.floor(py) - 0.5) < 0.3) break;
     len += 0.1;
   }
   if (p.weapon === "sniper") {
@@ -823,36 +1402,76 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, stic
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, s.w, z);
 
-  // HUD row: lives, energy, weapon + ammo.
-  const row = z * 0.13;
-  const fs = Math.max(10, Math.min(z * 0.1, s.w * 0.04));
+  // HUD: lives and energy on the left, the weapon button on the right.
+  const row = z * 0.11;
+  const fs = Math.max(10, Math.min(z * 0.095, s.w * 0.038));
   const hr = fs * 0.5;
   for (let k = 0; k < s.config.lives; k++) {
-    drawHeart(ctx, s.w * 0.04 + hr + k * hr * 2.4, row, hr, k < p.lives ? p.color : "rgba(255,255,255,0.15)");
+    drawHeart(ctx, s.w * 0.04 + hr + k * hr * 2.3, row, hr, k < p.lives ? p.color : "rgba(255,255,255,0.15)");
   }
-  const bx = s.w * 0.04 + s.config.lives * hr * 2.4 + hr;
-  const bw = s.w * 0.34;
+  const bx = s.w * 0.04;
+  const bw = s.w * 0.46;
+  const by = row + fs * 0.95;
   ctx.fillStyle = "rgba(255,255,255,0.12)";
   ctx.beginPath();
-  ctx.roundRect(bx, row - fs * 0.32, bw, fs * 0.64, fs * 0.3);
+  ctx.roundRect(bx, by - fs * 0.28, bw, fs * 0.56, fs * 0.28);
   ctx.fill();
   const e = Math.max(0, p.energy) / MAX_ENERGY;
   if (e > 0) {
     ctx.fillStyle = e > 0.5 ? "#7dff6b" : e > 0.25 ? "#ffd23d" : "#ff4d4d";
     ctx.beginPath();
-    ctx.roundRect(bx, row - fs * 0.32, Math.max(fs * 0.6, bw * e), fs * 0.64, fs * 0.3);
+    ctx.roundRect(bx, by - fs * 0.28, Math.max(fs * 0.56, bw * e), fs * 0.56, fs * 0.28);
     ctx.fill();
   }
+
+  // Weapon button: what's in hand, plus everything carried (tap to switch).
+  const wb = weaponButtonLocal(s);
+  const list = carried(p);
+  ctx.fillStyle = "rgba(255,255,255,0.07)";
+  ctx.strokeStyle = list.length > 1 ? hexAlpha(p.color, 0.8) : "rgba(255,255,255,0.15)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(wb.x, wb.y, wb.w, wb.h, fs * 0.6);
+  ctx.fill();
+  ctx.stroke();
   ctx.save();
-  ctx.translate(s.w * 0.96 - fs * 0.6, row);
+  ctx.translate(wb.x + fs * 1.2, wb.y + wb.h * 0.33);
   drawPickupIcon(ctx, p.weapon === "pistol" ? "pistol" : p.weapon, fs * 0.75);
   ctx.restore();
   ctx.font = `800 ${fs}px system-ui, sans-serif`;
-  ctx.textAlign = "right";
+  ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = "rgba(255,255,255,0.85)";
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
   const ammo = p.ammo === Infinity ? "∞" : String(p.ammo);
-  ctx.fillText(`${WEAPONS[p.weapon].name.toUpperCase()} ${ammo}`, s.w * 0.96 - fs * 1.6, row);
+  ctx.fillText(`${WEAPONS[p.weapon].name.toUpperCase()} ${ammo}`, wb.x + fs * 2.2, wb.y + wb.h * 0.33);
+  // Carried weapons as little icons, the one in hand highlighted.
+  list.forEach((w, k) => {
+    const cx = wb.x + fs * 1.2 + k * fs * 1.75;
+    const cy = wb.y + wb.h * 0.74;
+    if (w === p.weapon) {
+      ctx.fillStyle = hexAlpha(p.color, 0.45);
+      ctx.beginPath();
+      ctx.arc(cx, cy, fs * 0.75, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.globalAlpha = w === p.weapon ? 1 : 0.6;
+    drawPickupIcon(ctx, w === "pistol" ? "pistol" : w, fs * 0.55);
+    ctx.restore();
+  });
+  if (list.length > 1) {
+    ctx.textAlign = "right";
+    ctx.font = `900 ${fs * 1.2}px system-ui, sans-serif`;
+    ctx.fillStyle = p.color;
+    ctx.fillText("⇄", wb.x + wb.w - fs * 0.5, wb.y + wb.h * 0.72);
+  }
+  if (p.duck && p.down <= 0) {
+    ctx.textAlign = "center";
+    ctx.font = `900 ${fs * 0.85}px system-ui, sans-serif`;
+    ctx.fillStyle = "#ffd23d";
+    ctx.fillText("▼ DUCKING", s.w * 0.25, z * 0.33);
+  }
 
   if (p.down > 0 && !p.out) {
     ctx.textAlign = "center";
@@ -866,7 +1485,7 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, stic
   if (p.down > 0 || p.out) return;
   const homes = stickHomes(s, i);
   const R = stickRadius(s);
-  drawStick(ctx, sticks.move, homes.move, R, p.color, "MOVE");
+  drawStick(ctx, sticks.move, homes.move, R, p.color, "MOVE", i === 1, "2× JUMP · 3× DUCK");
   drawStick(ctx, sticks.aim, homes.aim, R, p.color, p.weapon === "grenade" ? "AIM · LET GO" : "AIM + FIRE", i === 1);
 }
 
@@ -878,6 +1497,7 @@ function drawStick(
   color: string,
   label: string,
   flipped = false,
+  hint?: string,
 ) {
   const ox = st ? st.ox : home.x;
   const oy = st ? st.oy : home.y;
@@ -903,6 +1523,11 @@ function drawStick(
     ctx.textBaseline = "middle";
     ctx.fillStyle = "rgba(255,255,255,0.55)";
     ctx.fillText(label, 0, R * 0.7);
+    if (hint) {
+      ctx.font = `700 ${Math.max(8, R * 0.15)}px system-ui, sans-serif`;
+      ctx.fillStyle = "rgba(255,255,255,0.4)";
+      ctx.fillText(hint, 0, -R * 0.68);
+    }
     ctx.restore();
   }
 }
