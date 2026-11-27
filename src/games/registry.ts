@@ -30,4 +30,11 @@ export const GAMES: GameInfo[] = [
     players: "2 players",
     colors: ["#3d9bff", "#176131", "#f8f8f8", "#ff4d6d"],
   },
+  {
+    slug: "racing",
+    title: "Mini Racers",
+    tagline: "Wheel, gas, brake. Ten tracks, first to the flag.",
+    players: "2 players",
+    colors: ["#ff4d6d", "#3b3b47", "#1b4a2a", "#3d9bff"],
+  },
 ];

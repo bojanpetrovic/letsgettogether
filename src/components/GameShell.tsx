@@ -21,7 +21,7 @@ interface Props {
   onChangeSetup: () => void;
   onQuit: () => void;
   /** Where the pause button sits, so it stays clear of each game's controls. */
-  pauseButton?: "top-left" | "middle-left";
+  pauseButton?: "top-left" | "middle-left" | "top-center";
   /** Renders the game itself. It is remounted on every restart. */
   children: (controls: GameControls) => ReactNode;
 }
@@ -74,8 +74,12 @@ export function GameShell({
             type="button"
             aria-label="Pause"
             onClick={() => setPaused(true)}
-            className={`absolute left-2 grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white/70 active:bg-white/25 ${
-              pauseButton === "top-left" ? "top-2" : "top-1/2 -translate-y-1/2"
+            className={`absolute grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white/70 active:bg-white/25 ${
+              {
+                "top-left": "left-2 top-2",
+                "middle-left": "left-2 top-1/2 -translate-y-1/2",
+                "top-center": "left-1/2 top-2 -translate-x-1/2",
+              }[pauseButton]
             }`}
           >
             <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">

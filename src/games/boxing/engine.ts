@@ -111,6 +111,21 @@ export interface FightState {
   sparks: Spark[];
   shake: number;
   events: FightEvent[];
+  /** Where the boxers stand in the ring (cosmetic only, no effect on hits). */
+  stage: Stage;
+}
+
+export interface Pt {
+  x: number;
+  y: number;
+}
+
+export interface Stage {
+  pos: [Pt, Pt];
+  /** −1 … +1: who is on top right now (+ = Red). Smoothed. */
+  dominance: number;
+  /** Short-term swing from recent clean hits and parries (+ = Red). */
+  momentum: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -123,9 +138,9 @@ export const PUNCH_COST = 20;
 export const MIN_STAMINA_TO_PUNCH = 8;
 const BASE_DAMAGE = 10;
 const CHIP_FACTOR = 0.15;
-const WINDUP_FRESH = 0.24;
-const WINDUP_TIRED = 0.46;
-const RECOVER = 0.22;
+const WINDUP_FRESH = 0.18;
+const WINDUP_TIRED = 0.36;
+export const RECOVER = 0.16;
 const PARRY_WINDOW = 0.15;
 /** Guard must have been down this long for a raise to count as a parry. */
 const PARRY_REARM = 0.4;
@@ -160,11 +175,119 @@ export function ringRect(s: FightState) {
 }
 
 /** Where each fighter stands in the ring (screen coords) and which way is "forward". */
-export function fighterPos(s: FightState, i: number) {
+/** Size unit for everything drawn in the ring. */
+export const ringUnit = (s: FightState) => {
   const r = ringRect(s);
-  return i === 0
-    ? { x: s.w / 2, y: r.y + r.h * 0.72, dir: -1 } // bottom, faces up
-    : { x: s.w / 2, y: r.y + r.h * 0.28, dir: 1 }; // top, faces down
+  return Math.min(r.w, r.h);
+};
+
+/** Distance between the two boxers' centres (× ring unit). */
+const BOXER_GAP = 0.44;
+
+/** Where a boxer stands and which way they face (towards the opponent). */
+export function fighterPos(s: FightState, i: number) {
+  const me = s.stage.pos[i];
+  const other = s.stage.pos[1 - i];
+  return { x: me.x, y: me.y, angle: Math.atan2(other.y - me.y, other.x - me.x) };
+}
+
+/** Each boxer's own corner, a little inside the ropes: Red bottom-left, Blue top-right. */
+export function cornerSpots(s: FightState): [Pt, Pt] {
+  const r = ringRect(s);
+  const u = ringUnit(s);
+  const inX = u * 0.2;
+  const inY = u * 0.17;
+  return [
+    { x: r.x + inX, y: r.y + r.h - inY },
+    { x: r.x + r.w - inX, y: r.y + inY },
+  ];
+}
+
+/**
+ * Where the boxers want to be. Even fight: both near the centre, slowly
+ * circling. The one losing gets backed towards their own corner, with the
+ * one on top standing between them and the middle of the ring.
+ */
+function stageTargets(s: FightState): [Pt, Pt] {
+  const r = ringRect(s);
+  const u = ringUnit(s);
+  const gap = BOXER_GAP * u;
+  const c = { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+  const orbit = 0.32 * Math.sin(s.time * 0.45) + 0.12 * Math.sin(s.time * 1.1);
+  // Neutral axis from Red to Blue: pointing up the screen, gently rotating.
+  const ax = Math.sin(orbit);
+  const ay = -Math.cos(orbit);
+  const neutral: [Pt, Pt] = [
+    { x: c.x - (ax * gap) / 2, y: c.y - (ay * gap) / 2 },
+    { x: c.x + (ax * gap) / 2, y: c.y + (ay * gap) / 2 },
+  ];
+  const d = s.stage.dominance;
+  if (Math.abs(d) < 0.02) return neutral;
+
+  const loser = d > 0 ? 1 : 0;
+  const winner = 1 - loser;
+  const k = Math.pow(Math.min(1, Math.abs(d)), 0.8) * 0.85;
+  const corner = cornerSpots(s)[loser];
+  const from = neutral[loser];
+  const lt = { x: from.x + (corner.x - from.x) * k, y: from.y + (corner.y - from.y) * k };
+  // Winner: one gap away from the loser, on the side of the ring's centre.
+  const nx = loser === 0 ? ax : -ax;
+  const ny = loser === 0 ? ay : -ay;
+  let vx = c.x - lt.x;
+  let vy = c.y - lt.y;
+  const l = Math.hypot(vx, vy) || 1;
+  vx /= l;
+  vy /= l;
+  const mix = Math.min(1, k * 1.3);
+  let dx = nx + (vx - nx) * mix;
+  let dy = ny + (vy - ny) * mix;
+  const dl = Math.hypot(dx, dy) || 1;
+  dx /= dl;
+  dy /= dl;
+  const out: [Pt, Pt] = [neutral[0], neutral[1]];
+  out[loser] = lt;
+  out[winner] = { x: lt.x + dx * gap, y: lt.y + dy * gap };
+  return out;
+}
+
+function updateStage(s: FightState, dt: number) {
+  const [red, blue] = s.fighters;
+  const st = s.stage;
+  st.momentum *= Math.exp(-0.45 * dt);
+  const hpLead = red.hp / red.maxHp - blue.hp / blue.maxHp;
+  const want =
+    s.phase === "intro" ? 0 : Math.max(-1, Math.min(1, hpLead * 1.6 + st.momentum * 0.6));
+  st.dominance += (want - st.dominance) * Math.min(1, dt * 1.5);
+
+  if (s.phase !== "over") {
+    const targets = stageTargets(s);
+    const follow = Math.min(1, dt * (s.phase === "intro" ? 1.6 : 3));
+    for (const i of [0, 1]) {
+      st.pos[i].x += (targets[i].x - st.pos[i].x) * follow;
+      st.pos[i].y += (targets[i].y - st.pos[i].y) * follow;
+    }
+  }
+  // Keep them exactly one gap apart so punches always reach (except while
+  // walking out of their corners at the start).
+  if (s.phase !== "intro") {
+    const [a, b] = st.pos;
+    const gap = BOXER_GAP * ringUnit(s);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const fix = (d - gap) / 2;
+    a.x += (dx / d) * fix;
+    a.y += (dy / d) * fix;
+    b.x -= (dx / d) * fix;
+    b.y -= (dy / d) * fix;
+  }
+  // Stay inside the ropes.
+  const r = ringRect(s);
+  const m = ringUnit(s) * 0.14;
+  for (const p of st.pos) {
+    p.x = Math.max(r.x + m, Math.min(r.x + r.w - m, p.x));
+    p.y = Math.max(r.y + m, Math.min(r.y + r.h - m, p.y));
+  }
 }
 
 export interface ButtonLayout {
@@ -244,7 +367,7 @@ const newHand = (): Hand => ({
 });
 
 export function createFight(config: FightConfig, w: number, h: number): FightState {
-  return {
+  const s: FightState = {
     w,
     h,
     config,
@@ -270,12 +393,23 @@ export function createFight(config: FightConfig, w: number, h: number): FightSta
     sparks: [],
     shake: 0,
     events: [{ type: "count" }],
+    stage: { pos: [{ x: 0, y: 0 }, { x: 0, y: 0 }], dominance: 0, momentum: 0 },
   };
+  // They start in their own corners and walk out during the countdown.
+  const [redCorner, blueCorner] = cornerSpots(s);
+  s.stage.pos = [{ ...redCorner }, { ...blueCorner }];
+  return s;
 }
 
 export function resizeFight(s: FightState, w: number, h: number) {
+  const before = ringRect(s);
   s.w = w;
   s.h = h;
+  const after = ringRect(s);
+  for (const p of s.stage.pos) {
+    p.x = after.x + ((p.x - before.x) / before.w) * after.w;
+    p.y = after.y + ((p.y - before.y) / before.h) * after.h;
+  }
   s.sparks = [];
 }
 
@@ -339,6 +473,7 @@ export function setGuard(s: FightState, i: number, hand: HandIndex, up: boolean)
 
 export function step(s: FightState, dt: number) {
   s.time += dt;
+  updateStage(s, dt);
   s.shake = Math.max(0, s.shake - dt * 4);
   for (const t of s.texts) t.age += dt;
   s.texts = s.texts.filter((t) => t.age < TEXT_LIFE);
@@ -417,6 +552,7 @@ function land(s: FightState, attacker: Fighter, hand: HandIndex) {
       say(s, attacker.index, "Stunned!", "#ffd23d");
       s.sparks.push({ x: target.x, y: target.y, color: "#7dff6b", age: 0 });
       s.events.push({ type: "parry" });
+      s.stage.momentum += (defender.index === 0 ? 1 : -1) * 0.15;
     } else if (defender.stamina >= BLOCK_STAMINA_COST) {
       hd.outcome = "blocked";
       defender.hp -= BASE_DAMAGE * hd.power * CHIP_FACTOR;
@@ -463,6 +599,7 @@ function cleanHit(
   defender.stun = Math.max(defender.stun, HIT_STAGGER);
   cancelWindups(defender);
   attacker.landed += 1;
+  s.stage.momentum = Math.max(-1, Math.min(1, s.stage.momentum + (attacker.index === 0 ? 1 : -1) * 0.3 * factor));
   s.events.push({ type: "hit", power: hd.power * factor });
   s.shake = Math.max(s.shake, 0.6 * hd.power);
   s.sparks.push({ x: target.x, y: target.y, color: attacker.color, age: 0 });

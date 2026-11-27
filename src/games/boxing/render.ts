@@ -3,6 +3,7 @@ import {
   canPunch,
   fighterPos,
   healing,
+  ringUnit,
   MAX_STAMINA,
   MIN_STAMINA_TO_PUNCH,
   ringRect,
@@ -12,6 +13,7 @@ import {
   type FightState,
   type Hand,
   type HandIndex,
+  RECOVER,
 } from "./engine";
 
 const BG = "#0b0b1a";
@@ -31,8 +33,13 @@ export function drawFight(ctx: CanvasRenderingContext2D, s: FightState, now: num
     ctx.translate((Math.random() * 2 - 1) * m, (Math.random() * 2 - 1) * m);
   }
   drawRing(ctx, s);
-  // The fighter being hit is drawn first so the attacker's glove is on top.
-  for (const f of s.fighters) drawFighter(ctx, s, f, now);
+  // Whoever is punching is drawn last, so their glove lands on top.
+  const order = [...s.fighters].sort(
+    (a, b) =>
+      Math.max(extension(a.hands[0]), extension(a.hands[1])) -
+      Math.max(extension(b.hands[0]), extension(b.hands[1])),
+  );
+  for (const f of order) drawFighter(ctx, s, f, now);
   drawSparks(ctx, s);
   drawTexts(ctx, s);
   drawIntro(ctx, s);
@@ -64,18 +71,22 @@ function drawRing(ctx: CanvasRenderingContext2D, s: FightState) {
       ctx.stroke();
     },
   );
-  // Corner posts: red near the bottom fighter, blue near the top.
-  const post = s.w * 0.018;
+  // Corner posts and pads: Red's corner bottom-left, Blue's top-right,
+  // the other two are neutral (white).
+  const post = s.w * 0.022;
   for (const [x, y, c] of [
-    [r.x + pad, r.y + pad, "#3d9bff"],
+    [r.x + pad, r.y + pad, "#e8e8f0"],
     [r.x + r.w - pad, r.y + pad, "#3d9bff"],
     [r.x + pad, r.y + r.h - pad, "#ff4d6d"],
-    [r.x + r.w - pad, r.y + r.h - pad, "#ff4d6d"],
+    [r.x + r.w - pad, r.y + r.h - pad, "#e8e8f0"],
   ] as const) {
     ctx.fillStyle = c;
+    ctx.strokeStyle = "#14141f";
+    ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(x, y, post, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
   }
   // Centre line
   ctx.strokeStyle = "rgba(255,255,255,0.05)";
@@ -87,29 +98,43 @@ function drawRing(ctx: CanvasRenderingContext2D, s: FightState) {
   ctx.restore();
 }
 
-/** Fighter-local → screen: +lx is the fighter's right, +ly is forward. */
-function local(s: FightState, f: Fighter) {
-  const p = fighterPos(s, f.index);
-  return (lx: number, ly: number): [number, number] =>
-    f.index === 0 ? [p.x + lx, p.y - ly] : [p.x - lx, p.y + ly];
-}
-
 const ease = (t: number) => 1 - (1 - t) * (1 - t);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
-function gloveLocal(s: FightState, f: Fighter, hand: HandIndex, hd: Hand): [number, number] {
-  const u = s.w;
+const OUTLINE = "#16161f";
+/** Skin, hair and trunks for each boxer. */
+const LOOKS = [
+  { skin: "#f0b48a", hair: "#4a2a16", trunks: "#ff4d6d" },
+  { skin: "#9a6440", hair: "#15151c", trunks: "#3d9bff" },
+];
+
+/**
+ * Glove position in the boxer's sprite frame: x to their right, −y forward
+ * (towards the opponent). `reach` is the distance to the opponent's face.
+ */
+function glovePos(
+  s: FightState,
+  f: Fighter,
+  hand: HandIndex,
+  hd: Hand,
+  reach: number,
+  u: number,
+): [number, number] {
   const side = hand === 0 ? -1 : 1;
-  const idle: [number, number] = [side * u * 0.12, u * 0.075];
-  const guard: [number, number] = [side * u * 0.05, u * 0.12];
-  const back: [number, number] = [side * u * 0.14, u * 0.035];
-  const reach = Math.abs(fighterPos(s, 1).y - fighterPos(s, 0).y) - u * 0.11;
-  const target: [number, number] = [side * u * 0.035, reach];
+  const bob = Math.sin(s.time * 7 + f.index * 2 + hand * 1.4) * u * 0.008;
+  const idle: [number, number] = [side * u * 0.12, -u * 0.105 + bob];
+  const guard: [number, number] = [side * u * 0.045, -u * 0.14];
+  const back: [number, number] = [side * u * 0.15, -u * 0.05];
+  const target: [number, number] = [side * u * 0.03, -reach];
   const mix = (a: [number, number], b: [number, number], t: number): [number, number] => [
     lerp(a[0], b[0], t),
     lerp(a[1], b[1], t),
   ];
 
+  if (s.phase === "over" && s.winner === f.index) {
+    // Victory: both gloves up and pumping.
+    return [side * u * 0.2, -u * 0.02 + Math.abs(Math.sin(s.time * 6 + hand)) * -u * 0.05];
+  }
   if (hd.guard) return guard;
   if (hd.phase === "windup") {
     const p = hd.t / hd.windup;
@@ -117,77 +142,314 @@ function gloveLocal(s: FightState, f: Fighter, hand: HandIndex, hd: Hand): [numb
     return p < 0.7 ? mix(idle, back, ease(p / 0.7)) : mix(back, target, ease((p - 0.7) / 0.3));
   }
   if (hd.phase === "recover") {
-    const p = Math.min(1, hd.t / 0.22);
-    const from: [number, number] =
-      hd.outcome === "hit" ? target : [target[0], target[1] - u * 0.06];
+    const p = Math.min(1, hd.t / RECOVER);
+    const from: [number, number] = hd.outcome === "hit" ? target : [target[0], target[1] + u * 0.07];
     return mix(from, idle, ease(p));
   }
   return idle;
 }
 
+/** How far forward this punch is (0–1), for leaning into it. */
+function extension(hd: Hand) {
+  if (hd.phase === "windup") {
+    const p = hd.t / hd.windup;
+    return p < 0.7 ? -0.3 * (p / 0.7) : -0.3 + 1.3 * ((p - 0.7) / 0.3);
+  }
+  if (hd.phase === "recover") return 1 - Math.min(1, hd.t / RECOVER);
+  return 0;
+}
+
 function drawFighter(ctx: CanvasRenderingContext2D, s: FightState, f: Fighter, now: number) {
-  const u = s.w;
-  const to = local(s, f);
-  const knockBack = f.knock * u * 0.035;
+  const u = ringUnit(s);
+  const look = LOOKS[f.index];
+  const pos = fighterPos(s, f.index);
+  const other = fighterPos(s, 1 - f.index);
+  const ko = s.phase === "over" && s.winner !== null && s.winner !== f.index;
+  const reach = Math.hypot(other.x - pos.x, other.y - pos.y) - u * 0.1;
+
+  const ext = [extension(f.hands[0]), extension(f.hands[1])];
+  const lean = Math.max(0, ext[0], ext[1]);
+  const twist = (ext[1] - ext[0]) * 0.14; // turn shoulders into the punch
+  const knock = f.knock * u * 0.05;
+  const hop = Math.abs(Math.sin(s.time * 5 + f.index)) * u * 0.006;
 
   ctx.save();
-  // Shoulders / body
-  const [bx, by] = to(0, -knockBack * 0.4);
-  ctx.fillStyle = shade(f.color, -0.45);
+  ctx.translate(pos.x, pos.y);
+  // Sprite frame: forward = −y, the boxer's right = +x.
+  ctx.rotate(pos.angle + Math.PI / 2);
+  if (ko) {
+    // Flat on the canvas where they stood (not over the ropes).
+    ctx.translate(0, u * 0.02);
+    ctx.rotate(1.35);
+  }
+  ctx.translate(0, -lean * u * 0.03 + knock - hop);
+  ctx.rotate(twist);
+  const lw = Math.max(1.5, u * 0.011);
+  ctx.lineWidth = lw;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.strokeStyle = OUTLINE;
+
+  // Shadow
+  ctx.fillStyle = "rgba(0,0,0,0.28)";
   ctx.beginPath();
-  ctx.ellipse(bx, by, u * 0.16, u * 0.055, 0, 0, Math.PI * 2);
+  ctx.ellipse(u * 0.02, u * 0.03, u * 0.2, u * 0.13, 0, 0, Math.PI * 2);
   ctx.fill();
+
+  // Trunks peeking out behind the body, with a white waistband.
+  ctx.fillStyle = look.trunks;
+  ctx.beginPath();
+  ctx.ellipse(0, u * 0.065, u * 0.09, u * 0.055, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.ellipse(0, u * 0.035, u * 0.085, u * 0.018, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  const gloves = ([0, 1] as HandIndex[]).map((h) => glovePos(s, f, h, f.hands[h], reach, u));
+  if (ko) {
+    gloves[0] = [-u * 0.2, -u * 0.06];
+    gloves[1] = [u * 0.21, u * 0.02];
+  }
+
+  // Arms: shoulder to glove, drawn as outlined skin-coloured tubes.
+  for (const h of [0, 1]) {
+    const side = h === 0 ? -1 : 1;
+    const [gx, gy] = gloves[h];
+    const sx = side * u * 0.12;
+    const sy = -u * 0.01;
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = u * 0.06 + lw * 2;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(gx, gy + u * 0.03);
+    ctx.stroke();
+    ctx.strokeStyle = look.skin;
+    ctx.lineWidth = u * 0.06;
+    ctx.stroke();
+  }
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = OUTLINE;
+
+  // Upper body: chest/back plus a round shoulder muscle on each side.
+  ctx.fillStyle = look.skin;
+  ctx.beginPath();
+  ctx.ellipse(0, u * 0.005, u * 0.115, u * 0.07, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.arc(side * u * 0.115, -u * 0.005, u * 0.048, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  // Shoulder-blade shading on the back
+  ctx.strokeStyle = "rgba(0,0,0,0.18)";
+  ctx.beginPath();
+  ctx.moveTo(-u * 0.05, u * 0.045);
+  ctx.quadraticCurveTo(0, u * 0.025, u * 0.05, u * 0.045);
+  ctx.stroke();
+  ctx.strokeStyle = OUTLINE;
 
   // Head
-  const [hx, hy] = to(0, u * 0.02 - knockBack);
-  const headR = u * 0.058;
-  ctx.fillStyle = shade(f.color, -0.2);
-  ctx.beginPath();
-  ctx.arc(hx, hy, headR, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineWidth = u * 0.008;
-  ctx.strokeStyle = shade(f.color, 0.25);
-  ctx.stroke();
-  if (f.knock > 0) {
-    ctx.fillStyle = `rgba(255,255,255,${f.knock * 0.7})`;
+  const hx = 0;
+  const hy = -u * 0.025 + knock * 0.4;
+  const hr = u * 0.075;
+  ctx.fillStyle = look.skin;
+  for (const side of [-1, 1]) {
     ctx.beginPath();
-    ctx.arc(hx, hy, headR, 0, Math.PI * 2);
+    ctx.arc(hx + side * hr * 0.98, hy + hr * 0.1, hr * 0.26, 0, Math.PI * 2);
     ctx.fill();
-  }
-
-  // Gloves
-  for (const hand of [0, 1] as HandIndex[]) {
-    const hd = f.hands[hand];
-    const [gx, gy] = to(...gloveLocal(s, f, hand, hd));
-    ctx.save();
-    if (hd.guard) {
-      ctx.shadowColor = "#ffffff";
-      ctx.shadowBlur = u * 0.04;
-    }
-    ctx.fillStyle = f.color;
-    ctx.beginPath();
-    ctx.arc(gx, gy, u * 0.045, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.lineWidth = u * 0.007;
-    ctx.strokeStyle = "rgba(255,255,255,0.85)";
     ctx.stroke();
-    ctx.restore();
   }
+  ctx.beginPath();
+  ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Hair on the back of the head
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(hx, hy, hr - lw / 2, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = look.hair;
+  ctx.beginPath();
+  ctx.ellipse(hx, hy + hr * 0.45, hr * 1.05, hr * 0.85, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  if (f.knock > 0.05) {
+    ctx.fillStyle = `rgba(255,255,255,${f.knock * 0.6})`;
+    ctx.beginPath();
+    ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  drawFace(ctx, f, hx, hy, hr, ko, now);
 
-  // Seeing stars when stunned or badly dazed.
-  if (f.stun > 0.25 || f.daze > 0.45) {
-    const n = 3;
-    for (let i = 0; i < n; i++) {
-      const a = now * 0.006 + (i * Math.PI * 2) / n;
-      drawStar(ctx, hx + Math.cos(a) * headR * 1.5, hy + Math.sin(a) * headR * 0.8, u * 0.016);
+  // Gloves on top
+  for (const h of [0, 1] as HandIndex[]) {
+    const [gx, gy] = gloves[h];
+    drawGlove(ctx, gx, gy, u * 0.064, h === 0 ? -1 : 1, f.color, f.hands[h].guard, lw);
+  }
+  ctx.restore();
+
+  // Effects in screen space, around the head.
+  const head = {
+    x: pos.x + Math.cos(pos.angle) * u * 0.03,
+    y: pos.y + Math.sin(pos.angle) * u * 0.03,
+  };
+  if (!ko && (f.stun > 0.25 || f.daze > 0.45)) {
+    for (let i = 0; i < 3; i++) {
+      const a = now * 0.006 + (i * Math.PI * 2) / 3;
+      drawStar(ctx, head.x + Math.cos(a) * hr * 1.6, head.y + Math.sin(a) * hr * 0.9, u * 0.022);
     }
   }
+  if (!ko && f.stamina < 25) {
+    // Sweat flying off a tired boxer.
+    for (let i = 0; i < 2; i++) {
+      const t = ((now / 700 + i * 0.5) % 1 + 1) % 1;
+      const side = i === 0 ? -1 : 1;
+      const dx = side * (hr * 1.1 + t * u * 0.08);
+      const dy = -hr * 0.6 - t * u * 0.04;
+      ctx.save();
+      ctx.globalAlpha = 1 - t;
+      ctx.fillStyle = "#8fd8ff";
+      ctx.beginPath();
+      ctx.ellipse(head.x + dx, head.y + dy, u * 0.011, u * 0.017, side * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+/** Eyes, brows and nose on the front of the head; expression follows the fight. */
+function drawFace(
+  ctx: CanvasRenderingContext2D,
+  f: Fighter,
+  hx: number,
+  hy: number,
+  hr: number,
+  ko: boolean,
+  now: number,
+) {
+  const eyeY = hy - hr * 0.58;
+  const eyeX = hr * 0.4;
+  ctx.save();
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = Math.max(1.2, hr * 0.13);
+  if (ko) {
+    // X eyes
+    for (const side of [-1, 1]) {
+      const cx = hx + side * eyeX;
+      const k = hr * 0.17;
+      ctx.beginPath();
+      ctx.moveTo(cx - k, eyeY - k);
+      ctx.lineTo(cx + k, eyeY + k);
+      ctx.moveTo(cx + k, eyeY - k);
+      ctx.lineTo(cx - k, eyeY + k);
+      ctx.stroke();
+    }
+  } else if (f.stun > 0.25) {
+    // Swirly, stunned eyes
+    for (const side of [-1, 1]) {
+      const cx = hx + side * eyeX;
+      ctx.beginPath();
+      for (let a = 0; a < Math.PI * 4; a += 0.4) {
+        const rr = (a / (Math.PI * 4)) * hr * 0.22;
+        const ang = a + now * 0.01 * side;
+        ctx.lineTo(cx + Math.cos(ang) * rr, eyeY + Math.sin(ang) * rr);
+      }
+      ctx.stroke();
+    }
+  } else if (f.knock > 0.3) {
+    // Squeezed shut: > <
+    for (const side of [-1, 1]) {
+      const cx = hx + side * eyeX;
+      const k = hr * 0.16;
+      ctx.beginPath();
+      ctx.moveTo(cx - side * k, eyeY - k);
+      ctx.lineTo(cx + side * k, eyeY);
+      ctx.lineTo(cx - side * k, eyeY + k);
+      ctx.stroke();
+    }
+  } else {
+    // Normal: white eyes looking ahead, angry brows.
+    for (const side of [-1, 1]) {
+      const cx = hx + side * eyeX;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.ellipse(cx, eyeY, hr * 0.2, hr * 0.17, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = Math.max(1, hr * 0.07);
+      ctx.stroke();
+      ctx.fillStyle = OUTLINE;
+      ctx.beginPath();
+      ctx.arc(cx, eyeY - hr * 0.05, hr * 0.09, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = Math.max(1.4, hr * 0.12);
+      ctx.beginPath();
+      ctx.moveTo(cx - side * hr * 0.22, eyeY + hr * 0.2);
+      ctx.lineTo(cx + side * hr * 0.2, eyeY + hr * 0.32);
+      ctx.stroke();
+    }
+  }
+  // Nose
+  ctx.fillStyle = "rgba(0,0,0,0.18)";
+  ctx.beginPath();
+  ctx.arc(hx, hy - hr * 0.86, hr * 0.17, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Cartoon boxing glove: puffy mitt, thumb on the inside, white cuff. */
+function drawGlove(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  side: number,
+  color: string,
+  guarding: boolean,
+  lw: number,
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.lineWidth = lw;
+  ctx.strokeStyle = OUTLINE;
+  if (guarding) {
+    ctx.shadowColor = "#ffffff";
+    ctx.shadowBlur = r * 0.8;
+  }
+  // Cuff
+  ctx.fillStyle = "#f4f4f4";
+  ctx.beginPath();
+  ctx.roundRect(-r * 0.62, r * 0.45, r * 1.24, r * 0.55, r * 0.2);
+  ctx.fill();
+  ctx.stroke();
+  // Thumb (on the inside, towards the body's centre line)
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.ellipse(-side * r * 0.85, r * 0.05, r * 0.34, r * 0.45, -side * 0.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Mitt
+  ctx.beginPath();
+  ctx.ellipse(0, -r * 0.05, r, r * 0.92, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.stroke();
+  // Shine
+  ctx.fillStyle = "rgba(255,255,255,0.45)";
+  ctx.beginPath();
+  ctx.ellipse(side * r * 0.3, -r * 0.42, r * 0.28, r * 0.16, side * -0.5, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 }
 
 function drawStar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
   ctx.fillStyle = "#ffd23d";
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 1;
   ctx.beginPath();
   for (let i = 0; i < 10; i++) {
     const a = (i * Math.PI) / 5 - Math.PI / 2;
@@ -196,6 +458,7 @@ function drawStar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number
   }
   ctx.closePath();
   ctx.fill();
+  ctx.stroke();
 }
 
 function drawSparks(ctx: CanvasRenderingContext2D, s: FightState) {
@@ -224,14 +487,18 @@ function drawTexts(ctx: CanvasRenderingContext2D, s: FightState) {
   for (const t of s.texts) {
     const f = s.fighters[t.fighter];
     const k = t.age / TEXT_LIFE;
-    const [x, y] = local(s, f)(0, -s.w * (0.11 + 0.03 * k));
+    const p = fighterPos(s, f.index);
+    const u = ringUnit(s);
+    const away = (f.index === 0 ? 1 : -1) * u * (0.2 + 0.05 * k);
+    const x = p.x;
+    const y = p.y + away;
     ctx.save();
     ctx.translate(x, y);
     if (f.index === 1) ctx.rotate(Math.PI);
     const pop = Math.min(1, t.age / 0.08);
     ctx.scale(0.7 + 0.3 * pop, 0.7 + 0.3 * pop);
     ctx.globalAlpha = k > 0.6 ? (1 - k) / 0.4 : 1;
-    ctx.font = `900 ${s.w * 0.065}px system-ui, sans-serif`;
+    ctx.font = `900 ${Math.min(s.w * 0.065, u * 0.1)}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.lineWidth = s.w * 0.014;
@@ -463,12 +730,4 @@ function drawShield(ctx: CanvasRenderingContext2D, r: number, color: string) {
 function hexAlpha(hex: string, a: number): string {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${Math.max(0, Math.min(1, a))})`;
-}
-
-/** Lighten (amt > 0) or darken (amt < 0) a hex colour. */
-function shade(hex: string, amt: number): string {
-  const n = parseInt(hex.slice(1), 16);
-  const ch = (v: number) =>
-    Math.round(amt >= 0 ? v + (255 - v) * amt : v * (1 + amt));
-  return `rgb(${ch((n >> 16) & 255)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
 }
