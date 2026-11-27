@@ -143,7 +143,7 @@ function drawCar(ctx: CanvasRenderingContext2D, s: RaceState, car: Car) {
   ctx.fillStyle = "rgba(255,255,255,0.25)";
   ctx.fillRect(-L * 0.22, -W * 0.28, L * 0.22, W * 0.56);
   // Brake lights
-  if (ctl.brake && s.phase !== "countdown") {
+  if (ctl.pedal < 0 && s.phase !== "countdown") {
     ctx.fillStyle = "#ff2a2a";
     ctx.shadowColor = "#ff2a2a";
     ctx.shadowBlur = L * 0.4;
@@ -254,8 +254,7 @@ function drawZone(ctx: CanvasRenderingContext2D, s: RaceState, i: number, now: n
   ctx.restore();
 
   drawWheel(ctx, c.wheel, ctl.wheel + (i === 1 ? Math.PI : 0), ctl.wheelHeld, car.color);
-  drawPedal(ctx, c.brake, "BRAKE", BRAKE, ctl.brake ? 1 : 0, i === 1, car.color);
-  drawPedal(ctx, c.gas, "GAS", GAS, ctl.gas, i === 1, car.color, true);
+  drawLever(ctx, c.lever, ctl.pedal, i === 1, car.color, car.speed < 0);
 }
 
 function drawWheel(
@@ -307,77 +306,82 @@ function drawWheel(
   ctx.restore();
 }
 
-function drawPedal(
+/**
+ * The single throttle/brake lever, drawn from its player's point of view
+ * (up = towards the track): green above the neutral line, orange below.
+ */
+function drawLever(
   ctx: CanvasRenderingContext2D,
   r: Rect,
-  label: string,
-  accent: string,
-  /** 0 = released … 1 = fully pressed. */
-  level: number,
+  value: number,
   flipped: boolean,
   color: string,
-  /** Show how far it is pushed as a fill from the player's end. */
-  meter = false,
+  reversing: boolean,
 ) {
-  const pressed = level > 0;
-  const inset = pressed ? Math.min(r.w, r.h) * 0.05 : 0;
-  const x = r.x + inset;
-  const y = r.y + inset;
-  const w = r.w - inset * 2;
-  const h = r.h - inset * 2;
+  const W = r.w;
+  const H = r.h;
+  const half = H / 2;
   ctx.save();
-  if (pressed) {
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = w * 0.4;
-  }
-  const solid = pressed && !meter;
-  ctx.fillStyle = solid ? accent : "#24242f";
+  ctx.translate(r.x + W / 2, r.y + H / 2);
+  if (flipped) ctx.rotate(Math.PI);
+
+  // Slot
   ctx.beginPath();
-  ctx.roundRect(x, y, w, h, w * 0.18);
+  ctx.roundRect(-W / 2, -half, W, H, W * 0.18);
+  ctx.fillStyle = "#24242f";
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = hexAlpha(GAS, 0.1);
+  ctx.fillRect(-W / 2, -half, W, half);
+  ctx.fillStyle = hexAlpha(BRAKE, 0.1);
+  ctx.fillRect(-W / 2, 0, W, half);
+  // Fill from neutral to the current position.
+  const ky = -value * half * 0.88;
+  if (value > 0) {
+    ctx.fillStyle = GAS;
+    ctx.fillRect(-W / 2, ky, W, -ky);
+  } else if (value < 0) {
+    ctx.fillStyle = BRAKE;
+    ctx.fillRect(-W / 2, 0, W, ky);
+  }
+  ctx.restore();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = value !== 0 ? "#ffffff" : hexAlpha(color, 0.7);
+  ctx.stroke();
+
+  // Neutral line
+  ctx.strokeStyle = "rgba(255,255,255,0.35)";
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(-W * 0.42, 0);
+  ctx.lineTo(W * 0.42, 0);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Knob
+  ctx.shadowColor = value > 0 ? GAS : value < 0 ? BRAKE : "transparent";
+  ctx.shadowBlur = value !== 0 ? W * 0.25 : 0;
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.roundRect(-W * 0.4, ky - H * 0.045, W * 0.8, H * 0.09, H * 0.045);
   ctx.fill();
   ctx.shadowBlur = 0;
-  if (meter) {
-    // Fill from the player's end up to the throttle level.
-    ctx.save();
-    ctx.clip();
-    if (pressed) {
-      const fh = h * level;
-      ctx.fillStyle = accent;
-      ctx.fillRect(x, flipped ? y : y + h - fh, w, fh);
-    }
-    // Faint hint that the pedal goes further: an arrow at the far end.
-    ctx.fillStyle = pressed ? "rgba(255,255,255,0.35)" : hexAlpha(accent, 0.45);
-    const ay = flipped ? y + h * 0.9 : y + h * 0.1;
-    const dir = flipped ? 1 : -1;
-    ctx.beginPath();
-    ctx.moveTo(x + w / 2, ay + dir * h * 0.05);
-    ctx.lineTo(x + w * 0.3, ay - dir * h * 0.03);
-    ctx.lineTo(x + w * 0.7, ay - dir * h * 0.03);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = pressed ? "#ffffff" : hexAlpha(color, 0.7);
-  ctx.stroke();
-  // Grip ridges
-  ctx.strokeStyle = solid ? "rgba(0,0,0,0.25)" : "rgba(255,255,255,0.12)";
-  ctx.lineWidth = Math.max(1.5, h * 0.02);
-  for (let k = 1; k <= 5; k++) {
-    const ly = y + h * (0.12 + k * 0.1);
-    ctx.beginPath();
-    ctx.moveTo(x + w * 0.2, ly);
-    ctx.lineTo(x + w * 0.8, ly);
-    ctx.stroke();
-  }
-  // Label at the end nearest the player.
-  ctx.translate(x + w / 2, flipped ? y + h * 0.13 : y + h * 0.87);
-  if (flipped) ctx.rotate(Math.PI);
-  ctx.font = `900 ${Math.max(10, w * 0.2)}px system-ui, sans-serif`;
+  // Labels with up/down arrows; dark over the fill or the knob.
+  const fs = Math.max(10, Math.min(W * 0.15, H * 0.11));
+  ctx.font = `900 ${fs}px system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = pressed ? BG : accent;
-  ctx.fillText(label, 0, 0);
+  const label = (text: string, y: number, accent: string, covered: boolean) => {
+    ctx.fillStyle = covered ? BG : accent;
+    ctx.fillText(text, 0, y);
+  };
+  const gasY = -half * 0.7;
+  const brakeY = half * 0.7;
+  label("▲ GAS", gasY, GAS, ky <= gasY + fs * 0.5);
+  label(reversing && value < 0 ? "▼ REVERSE" : "▼ BRAKE", brakeY, BRAKE, ky >= brakeY - fs * 0.5);
+
   ctx.restore();
 }
 

@@ -64,9 +64,10 @@ export function Racing() {
             slide left or right to steer. Let go and it straightens up.
           </li>
           <li>
-            <b className="text-white">GAS</b> to accelerate.{" "}
-            <b className="text-white">BRAKE</b> to slow down; keep holding once
-            stopped to reverse. Slide between the pedals without lifting.
+            <b className="text-white">Throttle lever:</b> put a finger on it and
+            swipe <b className="text-white">up</b> for gas (further = faster),{" "}
+            <b className="text-white">down</b> to brake. Keep pulling down once
+            stopped to reverse. Let go to coast.
           </li>
           <li>Grass slows you right down, so stay on the tarmac. Brake before the tight corners.</li>
         </ul>
