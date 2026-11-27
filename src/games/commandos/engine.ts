@@ -5,11 +5,13 @@
  * maps.ts). Each has an energy bar and a few lives: run out of energy and you
  * lose a life and respawn. Weapons and med kits appear around the map.
  *
- * Height matters: low cover (crates, sandbags, barrels) stops shots fired from
- * the ground, but a commando up a watchtower shoots straight over it.
+ * Height matters: low cover (crates, sandbags, rocks, barrels) stops shots
+ * fired from its own level or below, but a commando on high ground or up a
+ * watchtower shoots straight over it. Jump over low cover and down drops;
+ * duck to take full cover behind it or in a trench.
  */
 
-import { buildMap, COLS, MAPS, ROWS, type Spawn, type Tile } from "./maps";
+import { buildMap, COLS, MAPS, ROWS, type Spawn, type Theme, type Tile } from "./maps";
 
 export interface BattleConfig {
   mapId: string;
@@ -31,6 +33,8 @@ export interface Vec {
 /* ------------------------------------------------------------------ */
 
 export type WeaponId = "pistol" | "mg" | "shotgun" | "sniper" | "rocket" | "grenade";
+/** The order the weapon button cycles through. */
+export const WEAPON_ORDER: WeaponId[] = ["pistol", "mg", "shotgun", "sniper", "rocket", "grenade"];
 export type PickupKind = Exclude<WeaponId, "pistol"> | "medkit";
 
 interface WeaponDef {
@@ -72,8 +76,16 @@ export interface Soldier {
   color: string;
   x: number;
   y: number;
-  /** 0 on the ground, 0.5 on a ladder, 1 up a tower. */
+  /** Height of the ground underfoot: -1 trench … 0 ground … 1 high ground, 2 up a tower. */
   z: number;
+  /** Velocity (tiles/s): footing is instant on grass, slippery on ice. */
+  vx: number;
+  vy: number;
+  /** Seconds left in the air (> 0 while jumping). */
+  air: number;
+  duck: boolean;
+  /** Ammo for the weapons carried but not in hand. */
+  bag: Partial<Record<WeaponId, number>>;
   facing: number;
   energy: number;
   lives: number;
@@ -100,6 +112,10 @@ export interface Controls {
   aiming: boolean;
   /** Set when the aim stick is released while holding bombs. */
   throwAt: Vec | null;
+  /** One-shot taps from the UI: weapon button, double / triple tap on MOVE. */
+  switchWeapon: boolean;
+  jump: boolean;
+  duck: boolean;
 }
 
 export interface Bullet {
@@ -109,9 +125,11 @@ export interface Bullet {
   vy: number;
   owner: number;
   dmg: number;
-  /** Fired from a tower: flies over low cover. */
-  high: boolean;
+  /** Height it was fired from: flies over low cover below that. */
+  level: number;
   left: number;
+  /** Distance flown so far (tiles). */
+  dist: number;
   weapon: WeaponId;
   /** Previous position, for drawing the streak. */
   px: number;
@@ -175,7 +193,12 @@ export type BattleEvent =
   | { type: "empty" }
   | { type: "down"; player: number }
   | { type: "respawn" }
-  | { type: "win" };
+  | { type: "win" }
+  | { type: "jump" }
+  | { type: "land" }
+  | { type: "duck"; down: boolean }
+  | { type: "switch" }
+  | { type: "covered" };
 
 export interface BattleState {
   /** Screen size (px); the world is COLS × ROWS tiles. */
@@ -183,6 +206,10 @@ export interface BattleState {
   h: number;
   config: BattleConfig;
   tiles: Tile[];
+  /** Ground height per tile (see maps.ts). */
+  ground: number[];
+  theme: Theme;
+  night: boolean;
   crateHp: number[];
   spawns: Spawn[];
   soldiers: Soldier[];
@@ -216,6 +243,16 @@ const RUN_SPEED = 3;
 const WATER_SLOW = 0.5;
 const LADDER_SLOW = 0.7;
 const RESPAWN_TIME = 2.2;
+const JUMP_TIME = 0.5;
+const DUCK_SPEED = 0.45;
+/** Damage taken while ducking out in the open. */
+const DUCK_DAMAGE = 0.7;
+/** How quickly footing takes hold (1/s): instant-ish normally, skating on ice. */
+const GRIP = 16;
+const ICE_GRIP = 1.6;
+const AIR_GRIP = 0.5;
+/** Round obstacles: collision radius (tiles). */
+const ROUND: Partial<Record<Tile, number>> = { o: 0.4, Y: 0.3, L: 0.14 };
 const SHIELD_TIME = 2;
 const CRATE_HP = 40;
 /** Damage taken up a tower from shots fired at ground level (the railing). */
@@ -269,6 +306,9 @@ export function createBattle(config: BattleConfig, w: number, h: number): Battle
     h,
     config,
     tiles: map.tiles,
+    ground: map.ground,
+    theme: def.theme,
+    night: def.night ?? false,
     crateHp: map.tiles.map((t) => (t === "c" ? CRATE_HP : 0)),
     spawns: map.spawns,
     soldiers: [0, 1].map((i) => newSoldier(i, config.lives)),
@@ -294,6 +334,7 @@ export function createBattle(config: BattleConfig, w: number, h: number): Battle
     const sp = s.spawns.find((q) => q.player === p.index)!;
     p.x = sp.x;
     p.y = sp.y;
+    p.z = levelAt(s, p.x, p.y);
     p.facing = p.index === 0 ? -Math.PI / 2 : Math.PI / 2;
   }
   // A fair first handful of weapons (nobody needs a med kit yet).
@@ -308,6 +349,11 @@ function newSoldier(index: number, lives: number): Soldier {
     x: 0,
     y: 0,
     z: 0,
+    vx: 0,
+    vy: 0,
+    air: 0,
+    duck: false,
+    bag: {},
     facing: 0,
     energy: MAX_ENERGY,
     lives,
@@ -328,6 +374,9 @@ const newControls = (): Controls => ({
   aim: { x: 0, y: 0 },
   aiming: false,
   throwAt: null,
+  switchWeapon: false,
+  jump: false,
+  duck: false,
 });
 
 /** The world is in tiles, so a resize only changes how it is drawn. */
@@ -353,15 +402,34 @@ function setTile(s: BattleState, cx: number, cy: number, t: Tile) {
 
 const LOW_COVER = new Set<Tile>(["c", "s", "x"]);
 
-/** Can a soldier at height z stand on this tile? */
-function solidFor(t: Tile, z: number): boolean {
-  if (t === "#" || LOW_COVER.has(t)) return true;
-  if (z === 0) return t === "T"; // can't walk into a tower from the ground…
-  if (z === 1) return t !== "T" && t !== "H"; // …or step off one except by the ladder
-  return false; // on a ladder: either way
+/** Height of what you stand on at a point: ground level, tower deck 2, ladder 1. */
+export function levelAt(s: BattleState, x: number, y: number): number {
+  const t = tileAt(s, x, y);
+  if (t === "T") return 2;
+  if (t === "H") return 1;
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  if (cx < 0 || cy < 0 || cx >= COLS || cy >= ROWS) return 0;
+  return s.ground[cy * COLS + cx];
 }
 
-const heightOf = (t: Tile) => (t === "T" ? 1 : t === "H" ? 0.5 : 0);
+/** The level a shot from here flies at (ramps and ladders count as the lower level). */
+export const shotLevel = (z: number) => (z >= 1.5 ? 2 : z >= 0.75 ? 1 : z <= -0.75 ? -1 : 0);
+
+/**
+ * Does this tile block a soldier as a square? Walls always; low cover unless
+ * jumping; and any change of height steeper than a ramp (or a ladder), except
+ * hopping down while in the air.
+ */
+function boxBlocks(s: BattleState, p: Soldier, cx: number, cy: number): boolean {
+  const t = tileAt(s, cx + 0.5, cy + 0.5);
+  if (t === "#") return true;
+  if (LOW_COVER.has(t) && p.air <= 0) return true;
+  const diff = levelAt(s, cx + 0.5, cy + 0.5) - p.z;
+  const allow = t === "H" || tileAt(s, p.x, p.y) === "H" ? 1 : 0.5;
+  if (Math.abs(diff) <= allow + 1e-6) return false;
+  return !(p.air > 0 && diff < 0);
+}
 
 /** Is there a wall (or the map edge) between two points? */
 export function wallBetween(s: BattleState, a: Vec, b: Vec): boolean {
@@ -376,10 +444,13 @@ export function wallBetween(s: BattleState, a: Vec, b: Vec): boolean {
 
 /** Is this soldier hidden in a bush right now? */
 export function concealed(s: BattleState, p: Soldier) {
+  // Ducking in a bush gives you away less when you fire.
+  const reveal = p.duck ? REVEAL_TIME * 0.4 : REVEAL_TIME;
   return (
-    p.z === 0 &&
+    p.z < 1.5 &&
+    p.air <= 0 &&
     tileAt(s, p.x, p.y) === "b" &&
-    s.time - p.firedAt > REVEAL_TIME &&
+    s.time - p.firedAt > reveal &&
     s.time - p.hitAt > REVEAL_TIME * 0.6
   );
 }
@@ -405,6 +476,10 @@ export function step(s: BattleState, dt: number) {
       const c = s.controls[p.index];
       if (Math.hypot(c.aim.x, c.aim.y) > AIM_DEADZONE) p.facing = Math.atan2(c.aim.y, c.aim.x);
       c.throwAt = null;
+      c.jump = false;
+      c.duck = false;
+      if (c.switchWeapon) switchWeapon(s, p);
+      c.switchWeapon = false;
     }
     return;
   }
@@ -450,13 +525,30 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
     p.down -= dt;
     if (p.down <= 0 && s.phase === "fight") respawn(s, p);
     c.throwAt = null;
+    c.jump = c.duck = c.switchWeapon = false;
     return;
   }
   p.cooldown = Math.max(0, p.cooldown - dt);
   p.shield = Math.max(0, p.shield - dt);
   if (s.phase !== "fight") return;
 
-  // Move
+  if (c.switchWeapon) switchWeapon(s, p);
+  // Jump (double tap) and duck (triple tap; again to stand up).
+  if (c.duck) {
+    p.duck = !p.duck;
+    p.air = 0;
+    s.events.push({ type: "duck", down: p.duck });
+  } else if (c.jump && p.air <= 0) {
+    p.air = JUMP_TIME;
+    p.duck = false;
+    p.vx *= 1.25;
+    p.vy *= 1.25;
+    s.events.push({ type: "jump" });
+  }
+  c.switchWeapon = c.jump = c.duck = false;
+
+  // Move: the stick sets where you want to go; footing decides how fast
+  // you get there (ice is slippery, and in the air you're committed).
   let mx = c.move.x;
   let my = c.move.y;
   const mag = Math.hypot(mx, my);
@@ -465,13 +557,36 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
     my /= mag;
   }
   const here = tileAt(s, p.x, p.y);
-  const speed = RUN_SPEED * (here === "~" ? WATER_SLOW : 1) * (here === "H" ? LADDER_SLOW : 1);
-  if (mag > 0.08) {
-    moveAxis(s, p, mx * speed * dt, 0);
-    moveAxis(s, p, 0, my * speed * dt);
-    p.stride += Math.min(1, mag) * speed * dt * 2.2;
+  const ice = here === "~" && s.theme === "snow";
+  const wading = here === "~" && !ice && p.air <= 0;
+  const speed =
+    RUN_SPEED *
+    (wading ? WATER_SLOW : 1) *
+    (here === "H" ? LADDER_SLOW : 1) *
+    (p.duck ? DUCK_SPEED : 1) *
+    (ice ? 1.15 : 1);
+  const grip = p.air > 0 ? AIR_GRIP : ice ? ICE_GRIP : GRIP;
+  const k = Math.min(1, grip * dt);
+  p.vx += (mx * speed - p.vx) * k;
+  p.vy += (my * speed - p.vy) * k;
+  const wasAir = p.air > 0;
+  p.air = Math.max(0, p.air - dt);
+  if (Math.hypot(p.vx, p.vy) > 0.01) {
+    const bx = p.x;
+    const by = p.y;
+    moveAxis(s, p, p.vx * dt, 0);
+    moveAxis(s, p, 0, p.vy * dt);
+    // Bumped into something: lose that part of the velocity.
+    if (Math.abs(p.x - bx) < Math.abs(p.vx * dt) * 0.5) p.vx = 0;
+    if (Math.abs(p.y - by) < Math.abs(p.vy * dt) * 0.5) p.vy = 0;
+    p.stride += Math.hypot(p.x - bx, p.y - by) * 2.2;
   }
-  p.z = heightOf(tileAt(s, p.x, p.y));
+  p.z = levelAt(s, p.x, p.y);
+  if (wasAir && p.air <= 0) {
+    resolve(s, p); // landed on something low? step off it
+    p.z = levelAt(s, p.x, p.y);
+    s.events.push({ type: "land" });
+  }
 
   // Aim + fire
   const aimMag = Math.hypot(c.aim.x, c.aim.y);
@@ -490,7 +605,7 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
 /** Commandos can't walk through each other. */
 function separate(s: BattleState) {
   const [a, b] = s.soldiers;
-  if (a.down > 0 || b.down > 0 || a.out || b.out || a.z !== b.z) return;
+  if (a.down > 0 || b.down > 0 || a.out || b.out || Math.abs(a.z - b.z) > 0.5) return;
   let dx = b.x - a.x;
   let dy = b.y - a.y;
   let d = Math.hypot(dx, dy);
@@ -507,6 +622,8 @@ function separate(s: BattleState) {
   b.y += (dy / d) * push;
   resolve(s, a);
   resolve(s, b);
+  a.z = levelAt(s, a.x, a.y);
+  b.z = levelAt(s, b.x, b.y);
 }
 
 /** Move along one axis, then push out of anything solid. */
@@ -517,16 +634,29 @@ function moveAxis(s: BattleState, p: Soldier, dx: number, dy: number) {
     p.x += dx / n;
     p.y += dy / n;
     resolve(s, p);
-    p.z = heightOf(tileAt(s, p.x, p.y));
+    p.z = levelAt(s, p.x, p.y);
   }
 }
 
 function resolve(s: BattleState, p: Soldier) {
   const r = RADIUS;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     for (let cy = Math.floor(p.y - r); cy <= Math.floor(p.y + r); cy++) {
       for (let cx = Math.floor(p.x - r); cx <= Math.floor(p.x + r); cx++) {
-        if (!solidFor(tileAt(s, cx + 0.5, cy + 0.5), p.z)) continue;
+        if (!boxBlocks(s, p, cx, cy)) {
+          // Round things (rocks, tree trunks, lamp posts) push you round them.
+          const t = tileAt(s, cx + 0.5, cy + 0.5);
+          const rr = ROUND[t];
+          if (rr === undefined || (t === "o" && p.air > 0)) continue;
+          const dx = p.x - (cx + 0.5);
+          const dy = p.y - (cy + 0.5);
+          const d = Math.hypot(dx, dy) || 1e-6;
+          if (d < rr + r) {
+            p.x += (dx / d) * (rr + r - d);
+            p.y += (dy / d) * (rr + r - d);
+          }
+          continue;
+        }
         const qx = Math.max(cx, Math.min(cx + 1, p.x));
         const qy = Math.max(cy, Math.min(cy + 1, p.y));
         const dx = p.x - qx;
@@ -537,14 +667,15 @@ function resolve(s: BattleState, p: Soldier) {
           p.x += (dx / d) * (r - d);
           p.y += (dy / d) * (r - d);
         } else {
-          // Centre inside the box: leave by the nearest side.
+          // Centre inside the box (landed on a crate, say): leave by the
+          // nearest side that isn't blocked too.
           const exits = [
             [p.x - cx + r, -1, 0],
             [cx + 1 - p.x + r, 1, 0],
             [p.y - cy + r, 0, -1],
             [cy + 1 - p.y + r, 0, 1],
           ].sort((a, b) => a[0] - b[0]);
-          const [dist, ex, ey] = exits[0];
+          const [dist, ex, ey] = exits.find(([, ex, ey]) => !boxBlocks(s, p, cx + ex, cy + ey)) ?? exits[0];
           p.x += ex * dist;
           p.y += ey * dist;
         }
@@ -555,8 +686,8 @@ function resolve(s: BattleState, p: Soldier) {
 
 function fire(s: BattleState, p: Soldier) {
   const w = WEAPONS[p.weapon];
-  const high = p.z === 1;
-  const range = w.range * (high ? TOWER_RANGE : 1);
+  const level = shotLevel(p.z);
+  const range = w.range * (level >= 1 ? TOWER_RANGE : 1);
   for (let k = 0; k < w.pellets; k++) {
     const a = p.facing + (Math.random() - 0.5) * w.spread * 2;
     const speed = w.speed * (w.pellets > 1 ? 0.85 + Math.random() * 0.3 : 1);
@@ -571,8 +702,9 @@ function fire(s: BattleState, p: Soldier) {
       vy: Math.sin(a) * speed,
       owner: p.index,
       dmg: w.dmg,
-      high,
+      level,
       left: range,
+      dist: 0,
       weapon: p.weapon,
     });
   }
@@ -586,7 +718,7 @@ function fire(s: BattleState, p: Soldier) {
 function throwGrenade(s: BattleState, p: Soldier, aim: Vec) {
   const w = WEAPONS.grenade;
   const mag = Math.min(1, Math.hypot(aim.x, aim.y));
-  const dist = Math.max(1.2, mag * w.range * (p.z === 1 ? TOWER_RANGE : 1));
+  const dist = Math.max(1.2, mag * w.range * (p.z >= 0.75 ? TOWER_RANGE : 1));
   const a = Math.atan2(aim.y, aim.x);
   p.facing = a;
   const x1 = Math.max(0.3, Math.min(COLS - 0.3, p.x + Math.cos(a) * dist));
@@ -612,11 +744,31 @@ function spendAmmo(s: BattleState, p: Soldier) {
   if (p.ammo === Infinity) return;
   p.ammo -= 1;
   if (p.ammo <= 0) {
-    p.weapon = "pistol";
-    p.ammo = Infinity;
+    // Empty: drop it and pull out the best thing still in the bag.
+    const next = [...WEAPON_ORDER].reverse().find((w) => (p.bag[w] ?? 0) > 0) ?? "pistol";
+    p.weapon = next;
+    p.ammo = next === "pistol" ? Infinity : p.bag[next]!;
+    delete p.bag[next];
     s.events.push({ type: "empty" });
-    say(s, p.index, "Out of ammo", "#ffd23d");
+    say(s, p.index, next === "pistol" ? "Out of ammo" : WEAPONS[next].name.toUpperCase(), "#ffd23d");
   }
+}
+
+/** Weapons this soldier can switch to, in button order. */
+export const carried = (p: Soldier) =>
+  WEAPON_ORDER.filter((w) => w === "pistol" || w === p.weapon || (p.bag[w] ?? 0) > 0);
+
+/** The weapon button: put the current one away and take out the next. */
+function switchWeapon(s: BattleState, p: Soldier) {
+  const list = carried(p);
+  if (list.length < 2) return;
+  const next = list[(list.indexOf(p.weapon) + 1) % list.length];
+  if (p.weapon !== "pistol") p.bag[p.weapon] = p.ammo;
+  p.weapon = next;
+  p.ammo = next === "pistol" ? Infinity : p.bag[next]!;
+  delete p.bag[next];
+  p.cooldown = Math.max(p.cooldown, 0.2);
+  s.events.push({ type: "switch" });
 }
 
 function updateBullets(s: BattleState, dt: number) {
@@ -633,6 +785,7 @@ function updateBullets(s: BattleState, dt: number) {
       b.x += (b.vx * dt) / n;
       b.y += (b.vy * dt) / n;
       b.left -= (speed * dt) / n;
+      b.dist += (speed * dt) / n;
       alive = bulletStep(s, b, lx, ly);
       if (alive && b.left <= 0) {
         alive = false;
@@ -648,7 +801,15 @@ function updateBullets(s: BattleState, dt: number) {
 function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean {
   const rocket = b.weapon === "rocket";
   const t = tileAt(s, b.x, b.y);
-  const stop = t === "#" || (!b.high && LOW_COVER.has(t));
+  const under = levelAt(s, b.x, b.y);
+  // Round things only count inside their circle.
+  const rr = ROUND[t];
+  const inRound = rr !== undefined && Math.hypot(b.x - Math.floor(b.x) - 0.5, b.y - Math.floor(b.y) - 0.5) < rr;
+  const stop =
+    t === "#" ||
+    (LOW_COVER.has(t) && b.level <= under) ||
+    (t === "o" && inRound && b.level <= under) ||
+    (t === "Y" && inRound);
   if (stop) {
     const cx = Math.floor(b.x);
     const cy = Math.floor(b.y);
@@ -671,8 +832,24 @@ function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean 
       explode(s, b.x, b.y, WEAPONS.rocket.radius!, b.dmg, b.owner);
       return false;
     }
-    const cover = p.z === 1 && !b.high ? TOWER_COVER : 1;
-    hurt(s, p, b.dmg * cover, b.owner);
+    let mult = p.z >= 1.5 && b.level < 2 ? TOWER_COVER : 1;
+    if (p.duck) {
+      // Ducked behind low cover (on the side the shot comes from), or down in
+      // a trench under ground-level fire: fully covered.
+      const sp = Math.hypot(b.vx, b.vy);
+      const fx = p.x - (b.vx / sp) * 0.75;
+      const fy = p.y - (b.vy / sp) * 0.75;
+      const ft = tileAt(s, fx, fy);
+      const behindCover = (LOW_COVER.has(ft) || ft === "o") && levelAt(s, fx, fy) >= p.z - 0.25;
+      const inTrench = p.z <= -0.75 && b.level <= 0 && b.dist > 1.5;
+      if (behindCover || inTrench) {
+        sparks(s, b.x, b.y, "#ffe08a", 3);
+        s.events.push({ type: "covered" });
+        return false;
+      }
+      mult *= DUCK_DAMAGE;
+    }
+    hurt(s, p, b.dmg * mult, b.owner);
     sparks(s, b.x, b.y, "#ff3b3b", 4);
     return false;
   }
@@ -730,7 +907,7 @@ function explode(s: BattleState, x: number, y: number, radius: number, dmg: numb
     const d = Math.hypot(p.x - x, p.y - y);
     if (d > radius + RADIUS) continue;
     if (wallBetween(s, { x, y }, p)) continue;
-    hurt(s, p, dmg * (1 - 0.6 * Math.min(1, d / radius)), owner);
+    hurt(s, p, dmg * (1 - 0.6 * Math.min(1, d / radius)) * (p.duck ? DUCK_DAMAGE : 1), owner);
   }
   // Crates and barrels caught in the blast.
   for (let cy = Math.floor(y - radius); cy <= Math.floor(y + radius); cy++) {
@@ -824,10 +1001,16 @@ function respawn(s: BattleState, p: Soldier) {
   }
   p.x = best.x;
   p.y = best.y;
-  p.z = 0;
+  p.z = levelAt(s, p.x, p.y);
+  p.vx = 0;
+  p.vy = 0;
+  p.air = 0;
+  p.duck = false;
   p.energy = MAX_ENERGY;
+  // Everything you'd collected is lost.
   p.weapon = "pistol";
   p.ammo = Infinity;
+  p.bag = {};
   p.cooldown = 0;
   p.shield = SHIELD_TIME;
   p.down = 0;
@@ -914,12 +1097,14 @@ function collectPickups(s: BattleState) {
         p.energy = Math.min(MAX_ENERGY, p.energy + MEDKIT_HEAL);
         say(s, p.index, PICKUP_NAME.medkit, "#7dff6b");
       } else {
+        // Goes in the bag; only taken out straight away if all you had was the pistol.
         if (p.weapon === k.kind) p.ammo += WEAPONS[k.kind].ammo;
-        else {
+        else if (p.weapon === "pistol") {
           p.weapon = k.kind;
-          p.ammo = WEAPONS[k.kind].ammo;
-        }
-        p.cooldown = Math.min(p.cooldown, 0.15);
+          p.ammo = WEAPONS[k.kind].ammo + (p.bag[k.kind] ?? 0);
+          delete p.bag[k.kind];
+          p.cooldown = Math.min(p.cooldown, 0.15);
+        } else p.bag[k.kind] = (p.bag[k.kind] ?? 0) + WEAPONS[k.kind].ammo;
         say(s, p.index, PICKUP_NAME[k.kind], "#ffffff");
       }
       s.events.push({ type: "pickup", kind: k.kind });

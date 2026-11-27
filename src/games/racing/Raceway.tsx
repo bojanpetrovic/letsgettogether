@@ -114,6 +114,11 @@ function Race({
       const { x, y } = point(e);
       for (const player of [0, 1]) {
         const c = controlsFor(state, player);
+        // Item button first: it sits between the wheel and the lever.
+        if (state.config.items && Math.hypot(x - c.item.x, y - c.item.y) <= c.item.r * 1.25) {
+          state.controls[player].useItem = true;
+          return;
+        }
         if (Math.hypot(x - c.wheel.x, y - c.wheel.y) <= c.wheel.r * 1.3) {
           grips.set(e.pointerId, { kind: "wheel", player, lastX: x });
           return;

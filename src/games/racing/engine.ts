@@ -12,7 +12,11 @@ import { buildTrack, TRACKS, type Track } from "./tracks";
 export interface RaceConfig {
   trackId: string;
   laps: number;
+  /** Item boxes on the track (oil, nitro, rockets, shields). */
+  items: boolean;
 }
+
+export type ItemKind = "oil" | "nitro" | "rocket" | "shield";
 
 export const DRIVERS = [
   { name: "Red", color: "#ff4d6d" }, // bottom of the screen
@@ -28,6 +32,8 @@ export interface Controls {
    * (and, once stopped, reverse). 0 = coasting.
    */
   pedal: number;
+  /** Set by a tap on the item button; the engine uses it up. */
+  useItem: boolean;
 }
 
 export interface Car {
@@ -49,6 +55,54 @@ export interface Car {
   finished: boolean;
   /** Race time when each lap was completed. */
   lapTimes: number[];
+  /** Item held, if any, and how long its "slot machine" still spins. */
+  item: ItemKind | null;
+  rolling: number;
+  /** Seconds left spinning out (hit oil or a rocket); no control meanwhile. */
+  spin: number;
+  /** Direction it keeps sliding in while it spins. */
+  slide?: number;
+  /** Seconds of nitro left. */
+  boost: number;
+  /** Seconds of shield left. */
+  shield: number;
+  /** The lap just finished, shown for a moment: its time and if it's a best. */
+  lapFlash: { time: number; best: boolean; age: number } | null;
+}
+
+export interface ItemBox {
+  /** Track sample and sideways offset (× road width). */
+  idx: number;
+  off: number;
+  /** Seconds until it reappears after being taken (0 = there). */
+  respawn: number;
+}
+
+export interface Oil {
+  x: number;
+  y: number;
+  idx: number;
+  owner: number;
+  age: number;
+}
+
+export interface Rocket {
+  /** Position along the centre line in samples (fractional). */
+  pos: number;
+  owner: number;
+  age: number;
+  x: number;
+  y: number;
+  heading: number;
+}
+
+export interface Spark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  color: string;
 }
 
 export interface Dust {
@@ -63,7 +117,15 @@ export type RaceEvent =
   | { type: "lap"; car: number; final: boolean }
   | { type: "bump"; power: number }
   | { type: "wall" }
-  | { type: "finish"; car: number };
+  | { type: "finish"; car: number }
+  | { type: "item" }
+  | { type: "oil" }
+  | { type: "nitro" }
+  | { type: "rocket" }
+  | { type: "shield" }
+  | { type: "spin" }
+  | { type: "blast" }
+  | { type: "blocked" };
 
 export interface RaceState {
   w: number;
@@ -81,6 +143,10 @@ export interface RaceState {
   dust: Dust[];
   /** Seconds until another bump can slow the cars (one knock per contact). */
   bumpCooldown: number;
+  boxes: ItemBox[];
+  oils: Oil[];
+  rockets: Rocket[];
+  sparks: Spark[];
   events: RaceEvent[];
 }
 
@@ -108,6 +174,17 @@ export const WHEEL_MAX = (90 * Math.PI) / 180;
 const WHEEL_RETURN = 9; // 1/s spring back when let go
 /** Local search window (samples) for tracking where a car is on the track. */
 const TRACK_WINDOW = 14;
+
+const BOX_RESPAWN = 3;
+const ITEM_ROLL = 0.8;
+const SPIN_TIME = 1.1;
+const NITRO_TIME = 1.6;
+const NITRO_SPEED = 1.45; // × top speed
+const SHIELD_TIME = 6;
+const ROCKET_SPEED = 1.8; // × top speed
+const ROCKET_LIFE = 3.5;
+const OIL_LIFE = 25;
+const MAX_OILS = 6;
 
 /* ------------------------------------------------------------------ */
 /* Layout                                                              */
@@ -143,11 +220,12 @@ export interface Rect {
 function zoneLayout(s: { w: number; h: number }) {
   const z = zoneHeight(s);
   const r = Math.min(z * 0.38, s.w * 0.21);
-  const pw = s.w * 0.3;
-  const ph = z * 0.82;
+  const pw = s.w * 0.28;
+  const ph = z * 0.78;
   return {
     wheel: { x: s.w * 0.25, y: z * 0.58, r },
-    lever: { x: s.w * 0.6, y: z * 0.1, w: pw, h: ph },
+    lever: { x: s.w * 0.66, y: z * 0.16, w: pw, h: ph },
+    item: { x: s.w * 0.545, y: z * 0.45, r: Math.min(s.w * 0.065, z * 0.16) },
   };
 }
 
@@ -170,6 +248,7 @@ export function controlsFor(s: { w: number; h: number }, player: number) {
   return {
     wheel: { x: c.x, y: c.y, r: l.wheel.r },
     lever: rectToScreen(s, player, l.lever),
+    item: { ...toScreen(s, player, l.item.x, l.item.y), r: l.item.r },
   };
 }
 
@@ -194,10 +273,35 @@ export function createRace(config: RaceConfig, w: number, h: number): RaceState 
     winner: null,
     dust: [],
     bumpCooldown: 0,
+    boxes: config.items ? placeBoxes(track) : [],
+    oils: [],
+    rockets: [],
+    sparks: [],
     events: [{ type: "count" }],
   };
   placeOnGrid(s);
   return s;
+}
+
+/**
+ * Two rows of item boxes, a third and two thirds of the way round, each
+ * on a stretch clear of crossings so nobody grabs one from a bridge above.
+ */
+function placeBoxes(t: Track): ItemBox[] {
+  const n = t.x.length;
+  const boxes: ItemBox[] = [];
+  for (const f of [0.34, 0.68]) {
+    let idx = Math.round(n * f);
+    for (let k = 0; k < n / 4; k++) {
+      const c = (Math.round(n * f) + (k % 2 ? 1 : -1) * Math.ceil(k / 2) + n) % n;
+      if (t.elev[c] === 0 && t.elev.every((e, j) => e === 0 || Math.hypot(t.x[j] - t.x[c], t.y[j] - t.y[c]) > t.width * 2)) {
+        idx = c;
+        break;
+      }
+    }
+    for (const off of [-0.25, 0, 0.25]) boxes.push({ idx, off, respawn: 0 });
+  }
+  return boxes;
 }
 
 function newCar(index: number): Car {
@@ -214,10 +318,16 @@ function newCar(index: number): Car {
     offTrack: false,
     finished: false,
     lapTimes: [],
+    item: null,
+    rolling: 0,
+    spin: 0,
+    boost: 0,
+    shield: 0,
+    lapFlash: null,
   };
 }
 
-const newControls = (): Controls => ({ wheel: 0, wheelHeld: false, pedal: 0 });
+const newControls = (): Controls => ({ wheel: 0, wheelHeld: false, pedal: 0, useItem: false });
 
 /** Both cars side by side just behind the start line, facing the race direction. */
 function placeOnGrid(s: RaceState) {
@@ -253,7 +363,12 @@ export function resizeRace(s: RaceState, w: number, h: number) {
     c.y = na.y + ((c.y - ax.y) / ax.h) * na.h;
     c.speed *= k;
   }
+  for (const o of s.oils) {
+    o.x = na.x + ((o.x - ax.x) / ax.w) * na.w;
+    o.y = na.y + ((o.y - ax.y) / ax.h) * na.h;
+  }
   s.dust = [];
+  s.sparks = [];
 }
 
 /* ------------------------------------------------------------------ */
@@ -267,7 +382,16 @@ export function step(s: RaceState, dt: number) {
   for (const d of s.dust) d.age += dt;
   s.dust = s.dust.filter((d) => d.age < 0.6);
 
+  for (const p of s.sparks) {
+    p.age += dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+  }
+  s.sparks = s.sparks.filter((p) => p.age < 0.6);
+  for (const c of s.cars) if (c.lapFlash) c.lapFlash.age += dt;
+
   if (s.phase === "countdown") {
+    for (const c of s.controls) c.useItem = false;
     const before = Math.ceil(s.countdown);
     s.countdown -= dt;
     if (s.countdown > 0 && Math.ceil(s.countdown) < before) s.events.push({ type: "count" });
@@ -285,12 +409,16 @@ export function step(s: RaceState, dt: number) {
   for (const car of s.cars) {
     if (s.phase === "race") trackProgress(s, car, dt);
   }
+  updateItems(s, dt);
 }
 
 function drive(s: RaceState, car: Car, ctl: Controls, dt: number) {
   const scale = scaleOf(s);
   const top = TOP_SPEED * scale;
-  const racing = s.phase === "race" && !car.finished;
+  const racing = s.phase === "race" && !car.finished && car.spin <= 0;
+  car.spin = Math.max(0, car.spin - dt);
+  car.boost = Math.max(0, car.boost - dt);
+  car.shield = Math.max(0, car.shield - dt);
   const pedal = racing ? Math.max(-1, Math.min(1, ctl.pedal)) : 0;
   const throttle = Math.max(0, pedal);
   const brake = Math.max(0, -pedal);
@@ -310,15 +438,25 @@ function drive(s: RaceState, car: Car, ctl: Controls, dt: number) {
       accel += -RESPONSE * REVERSE_TOP * top * rev;
     }
   } else accel -= COAST_DRAG * car.speed * (car.offTrack ? 2 : 1);
+  // Nitro: a hard shove up to well past top speed (unless braking).
+  if (car.boost > 0 && brake === 0) accel = Math.max(accel, RESPONSE * 2.5 * (NITRO_SPEED * top - car.speed));
   car.speed += accel * dt;
 
   // Steering: needs some speed to bite; reversing turns the other way.
-  const steer = Math.max(-1, Math.min(1, ctl.wheel / WHEEL_MAX));
+  // Spinning out, the car just whirls round as it slides.
+  const steer = racing ? Math.max(-1, Math.min(1, ctl.wheel / WHEEL_MAX)) : 0;
+  if (car.spin > 0) {
+    car.heading += 11 * dt * (car.index ? -1 : 1);
+    car.speed *= Math.exp(-2.2 * dt);
+  }
   const grip = Math.min(1, Math.abs(car.speed) / (TURN_FULL_AT * top));
   car.heading += steer * TURN_RATE * grip * Math.sign(car.speed) * dt;
 
-  car.x += Math.cos(car.heading) * car.speed * dt;
-  car.y += Math.sin(car.heading) * car.speed * dt;
+  // While spinning it keeps sliding the way it was going, not where it points.
+  const travel = car.spin > 0 ? (car.slide ?? car.heading) : car.heading;
+  if (car.spin <= 0) car.slide = undefined;
+  car.x += Math.cos(travel) * car.speed * dt;
+  car.y += Math.sin(travel) * car.speed * dt;
 
   // The edge of the screen area is a wall.
   const a = trackArea(s);
@@ -334,6 +472,9 @@ function drive(s: RaceState, car: Car, ctl: Controls, dt: number) {
     car.speed *= 0.3;
   }
 
+  // Bridges have railings: keep the car on the deck.
+  if (s.track.elev[car.idx] > 0.02) railings(s, car, top);
+
   // Grass check + dust.
   const dist = distanceToCentre(s, car);
   car.offTrack = dist > s.track.width / 2;
@@ -341,6 +482,37 @@ function drive(s: RaceState, car: Car, ctl: Controls, dt: number) {
     s.dust.push({ x: car.x - Math.cos(car.heading) * r, y: car.y - Math.sin(car.heading) * r, age: 0 });
   }
 }
+
+function railings(s: RaceState, car: Car, top: number) {
+  const t = s.track;
+  const n = t.x.length;
+  let bi = car.idx;
+  let best = Infinity;
+  for (let k = -4; k <= 4; k++) {
+    const i = (car.idx + k + n) % n;
+    const d = Math.hypot(t.x[i] - car.x, t.y[i] - car.y);
+    if (d < best) {
+      best = d;
+      bi = i;
+    }
+  }
+  const limit = t.width * 0.5 - carLength(s) * 0.3;
+  if (best <= limit) return;
+  const nx = (car.x - t.x[bi]) / best;
+  const ny = (car.y - t.y[bi]) / best;
+  car.x = t.x[bi] + nx * limit;
+  car.y = t.y[bi] + ny * limit;
+  // Scrape along the rail: lose the sideways part and a little speed.
+  if (Math.abs(car.speed) > top * 0.25) s.events.push({ type: "wall" });
+  car.speed *= 0.97;
+  const along = Math.atan2(t.dy[bi], t.dx[bi]) + (Math.cos(car.heading - Math.atan2(t.dy[bi], t.dx[bi])) < 0 ? Math.PI : 0);
+  let d = along - car.heading;
+  d = Math.atan2(Math.sin(d), Math.cos(d));
+  car.heading += d * 0.25;
+}
+
+/** Height of the road under a car (0 ground … 1 bridge). */
+export const carElev = (s: RaceState, car: Car) => s.track.elev[car.idx];
 
 /** Distance from the car to the nearest piece of centre line near its tracked position. */
 function distanceToCentre(s: RaceState, car: Car) {
@@ -380,7 +552,10 @@ function trackProgress(s: RaceState, car: Car, dt: number) {
   // again doesn't add another.
   const lapsNow = Math.floor(car.progress / t.length);
   if (lapsNow <= car.lapTimes.length) return;
+  const prevBest = bestLap(car);
   car.lapTimes.push(s.time);
+  const lap = lastLap(car)!;
+  car.lapFlash = { time: lap, best: prevBest === null || lap < prevBest, age: 0 };
   if (lapsNow >= s.config.laps) {
     car.finished = true;
     s.events.push({ type: "finish", car: car.index });
@@ -396,6 +571,7 @@ function trackProgress(s: RaceState, car: Car, dt: number) {
 /** Cars are round-ish blobs: push them apart and trade some speed. */
 function collideCars(s: RaceState) {
   const [a, b] = s.cars;
+  if (Math.abs(carElev(s, a) - carElev(s, b)) > 0.5) return; // one is on the bridge above
   const r = carLength(s) * 0.5;
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -441,3 +617,186 @@ export const wrongWay = (car: Car) => car.backwards > 0.8;
 
 export const speedRatio = (s: RaceState, car: Car) =>
   Math.abs(car.speed) / (TOP_SPEED * scaleOf(s));
+
+/** Time on the lap in progress (s). */
+export const lapClock = (s: RaceState, car: Car) =>
+  car.finished ? (lastLap(car) ?? 0) : Math.max(0, s.time - (car.lapTimes[car.lapTimes.length - 1] ?? 0));
+
+export function lastLap(car: Car): number | null {
+  const n = car.lapTimes.length;
+  if (n === 0) return null;
+  return car.lapTimes[n - 1] - (n > 1 ? car.lapTimes[n - 2] : 0);
+}
+
+export function bestLap(car: Car): number | null {
+  let best: number | null = null;
+  car.lapTimes.forEach((t, i) => {
+    const lap = t - (i > 0 ? car.lapTimes[i - 1] : 0);
+    if (best === null || lap < best) best = lap;
+  });
+  return best;
+}
+
+/* ------------------------------------------------------------------ */
+/* Items                                                               */
+/* ------------------------------------------------------------------ */
+
+/** Where an item box sits (screen px). */
+export function boxPos(s: RaceState, b: ItemBox) {
+  const t = s.track;
+  return { x: t.x[b.idx] - t.dy[b.idx] * b.off * t.width, y: t.y[b.idx] + t.dx[b.idx] * b.off * t.width };
+}
+
+/** Point on the centre line at a fractional sample position. */
+function along(t: Track, pos: number) {
+  const n = t.x.length;
+  const i = Math.floor(((pos % n) + n) % n);
+  const j = (i + 1) % n;
+  const f = pos - Math.floor(pos);
+  return { x: t.x[i] + (t.x[j] - t.x[i]) * f, y: t.y[i] + (t.y[j] - t.y[i]) * f, i };
+}
+
+function updateItems(s: RaceState, dt: number) {
+  const t = s.track;
+  const L = carLength(s);
+  const top = TOP_SPEED * scaleOf(s);
+
+  for (const b of s.boxes) b.respawn = Math.max(0, b.respawn - dt);
+  for (const car of s.cars) {
+    const ctl = s.controls[car.index];
+    car.rolling = Math.max(0, car.rolling - dt);
+    // Drive through a box to get a random item.
+    if (car.item === null && !car.finished) {
+      for (const b of s.boxes) {
+        if (b.respawn > 0 || carElev(s, car) > 0.5) continue;
+        const p = boxPos(s, b);
+        if (Math.hypot(p.x - car.x, p.y - car.y) > L * 0.75) continue;
+        b.respawn = BOX_RESPAWN;
+        car.item = rollItem(s, car);
+        car.rolling = ITEM_ROLL;
+        s.events.push({ type: "item" });
+        break;
+      }
+    }
+    if (ctl.useItem) {
+      ctl.useItem = false;
+      if (car.item && car.rolling <= 0 && s.phase === "race" && !car.finished) fireItem(s, car);
+    }
+  }
+
+  // Oil slicks: spin out anyone who drives over one (not the dropper straight away).
+  for (const o of s.oils) o.age += dt;
+  s.oils = s.oils.filter((o) => {
+    if (o.age > OIL_LIFE) return false;
+    for (const car of s.cars) {
+      if (car.index === o.owner && o.age < 1) continue;
+      if (Math.abs(carElev(s, car) - t.elev[o.idx]) > 0.5) continue;
+      if (Math.hypot(o.x - car.x, o.y - car.y) > t.width * 0.3) continue;
+      hitCar(s, car);
+      return false;
+    }
+    return true;
+  });
+
+  // Rockets fly along the track and home in on the first car they reach.
+  s.rockets = s.rockets.filter((r) => {
+    r.age += dt;
+    if (r.age > ROCKET_LIFE) {
+      burst(s, r.x, r.y, "#999999", 6);
+      return false;
+    }
+    r.pos += (ROCKET_SPEED * top * dt) / t.step;
+    const p = along(t, r.pos);
+    const ahead = along(t, r.pos + 1);
+    r.heading = Math.atan2(ahead.y - p.y, ahead.x - p.x);
+    r.x = p.x;
+    r.y = p.y;
+    for (const car of s.cars) {
+      if (car.index === r.owner && r.age < 1.5) continue;
+      if (Math.abs(carElev(s, car) - t.elev[p.i]) > 0.5) continue;
+      if (Math.hypot(car.x - r.x, car.y - r.y) > L * 0.9) continue;
+      hitCar(s, car);
+      burst(s, r.x, r.y, "#ff9f1c", 16);
+      s.events.push({ type: "blast" });
+      return false;
+    }
+    return true;
+  });
+}
+
+/** Leaders get defensive items; whoever is behind gets ones to catch up. */
+function rollItem(s: RaceState, car: Car): ItemKind {
+  const leading = position(s, car) === 1;
+  const table: [ItemKind, number][] = leading
+    ? [
+        ["oil", 4],
+        ["shield", 3],
+        ["rocket", 1],
+        ["nitro", 1],
+      ]
+    : [
+        ["oil", 1],
+        ["shield", 1],
+        ["rocket", 3],
+        ["nitro", 4],
+      ];
+  let r = Math.random() * table.reduce((a, [, w]) => a + w, 0);
+  for (const [k, w] of table) {
+    r -= w;
+    if (r <= 0) return k;
+  }
+  return "nitro";
+}
+
+function fireItem(s: RaceState, car: Car) {
+  const L = carLength(s);
+  const kind = car.item!;
+  car.item = null;
+  switch (kind) {
+    case "oil": {
+      const x = car.x - Math.cos(car.heading) * L * 1.1;
+      const y = car.y - Math.sin(car.heading) * L * 1.1;
+      s.oils.push({ x, y, idx: car.idx, owner: car.index, age: 0 });
+      if (s.oils.length > MAX_OILS) s.oils.shift();
+      s.events.push({ type: "oil" });
+      break;
+    }
+    case "nitro":
+      car.boost = NITRO_TIME;
+      s.events.push({ type: "nitro" });
+      break;
+    case "rocket":
+      // Flies on round the track (the way the race goes) from just ahead of the car.
+      s.rockets.push({ pos: car.idx + 2, owner: car.index, age: 0, x: car.x, y: car.y, heading: car.heading });
+      s.events.push({ type: "rocket" });
+      break;
+    case "shield":
+      car.shield = SHIELD_TIME;
+      s.events.push({ type: "shield" });
+      break;
+  }
+}
+
+/** Oil or a rocket: spin out, unless a shield soaks it up. */
+function hitCar(s: RaceState, car: Car) {
+  if (car.shield > 0) {
+    car.shield = 0;
+    burst(s, car.x, car.y, "#7dd3ff", 10);
+    s.events.push({ type: "blocked" });
+    return;
+  }
+  if (car.spin > 0) return;
+  car.spin = SPIN_TIME;
+  car.slide = car.heading;
+  car.boost = 0;
+  s.events.push({ type: "spin" });
+}
+
+function burst(s: RaceState, x: number, y: number, color: string, n: number) {
+  const L = carLength(s);
+  for (let k = 0; k < n; k++) {
+    const a = Math.random() * Math.PI * 2;
+    const v = L * (2 + Math.random() * 5);
+    s.sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, age: 0, color });
+  }
+}

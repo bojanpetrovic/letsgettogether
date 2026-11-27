@@ -11,7 +11,7 @@ import {
   type BattleConfig,
   type BattleState,
 } from "./engine";
-import { drawBattle, stickRadius, type StickView, type SticksView } from "./render";
+import { drawBattle, stickRadius, weaponButton, type StickView, type SticksView } from "./render";
 import { playBattleEvents } from "./sounds";
 
 interface Props {
@@ -41,7 +41,14 @@ interface Grip {
   player: number;
   stick: "move" | "aim";
   view: StickView;
+  /** When the finger went down and how far it has wandered (tap detection). */
+  t0: number;
+  travel: number;
 }
+
+/** A quick touch on MOVE that barely moved counts as a tap. */
+const TAP_TIME = 250;
+const TAP_GAP = 330;
 
 function Battle({
   config,
@@ -74,6 +81,11 @@ function Battle({
     let last = performance.now();
     let reported = false;
     const grips = new Map<number, Grip>();
+    // Taps in a row on each player's MOVE stick: 2 = jump, 3 = duck.
+    const taps = [
+      { count: 0, lastUp: -1e9 },
+      { count: 0, lastUp: -1e9 },
+    ];
 
     const fit = () => {
       const rect = canvas.getBoundingClientRect();
@@ -116,17 +128,33 @@ function Battle({
       const z = zoneHeight(state);
       const player = y > state.h - z ? 0 : y < z ? 1 : -1;
       if (player < 0) return;
+      const wb = weaponButton(state, player);
+      if (x >= wb.x && x <= wb.x + wb.w && y >= wb.y && y <= wb.y + wb.h) {
+        state.controls[player].switchWeapon = true;
+        return;
+      }
       // Each player's left half is MOVE, right half is AIM (Blue sits upside down).
       const leftOfThem = player === 0 ? x < state.w / 2 : x > state.w / 2;
       const stick = leftOfThem ? "move" : "aim";
       for (const g of grips.values()) if (g.player === player && g.stick === stick) return;
-      grips.set(e.pointerId, { player, stick, view: { ox: x, oy: y, kx: x, ky: y } });
+      const now = performance.now();
+      if (stick === "move") {
+        const tp = taps[player];
+        tp.count = now - tp.lastUp < TAP_GAP ? tp.count + 1 : 1;
+        if (tp.count === 2) state.controls[player].jump = true;
+        else if (tp.count === 3) {
+          state.controls[player].duck = true;
+          tp.count = 0;
+        }
+      }
+      grips.set(e.pointerId, { player, stick, view: { ox: x, oy: y, kx: x, ky: y }, t0: now, travel: 0 });
     };
     const onMove = (e: PointerEvent) => {
       const g = grips.get(e.pointerId);
       if (!g || !state) return;
       const { x, y } = point(e);
       const R = stickRadius(state);
+      g.travel = Math.max(g.travel, Math.hypot(x - g.view.ox, y - g.view.oy));
       let dx = x - g.view.ox;
       let dy = y - g.view.oy;
       const d = Math.hypot(dx, dy);
@@ -145,6 +173,12 @@ function Battle({
       const g = grips.get(e.pointerId);
       grips.delete(e.pointerId);
       if (!g || !state) return;
+      if (g.stick === "move") {
+        const tp = taps[g.player];
+        const quick = performance.now() - g.t0 < TAP_TIME && g.travel < stickRadius(state) * 0.35;
+        if (quick) tp.lastUp = performance.now();
+        else tp.count = 0;
+      }
       // Bombs are thrown when you let go of the aim stick.
       if (g.stick === "aim" && state.soldiers[g.player].weapon === "grenade" && e.type === "pointerup") {
         state.controls[g.player].throwAt = stickValue(state, g.view);

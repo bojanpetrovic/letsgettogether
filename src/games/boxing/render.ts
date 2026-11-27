@@ -17,7 +17,6 @@ import {
 } from "./engine";
 
 const BG = "#0b0b1a";
-const MAT = "#15152b";
 const STAMINA = "#ffd23d";
 const TEXT_LIFE = 0.9;
 
@@ -32,7 +31,7 @@ export function drawFight(ctx: CanvasRenderingContext2D, s: FightState, now: num
     const m = s.shake * s.w * 0.02;
     ctx.translate((Math.random() * 2 - 1) * m, (Math.random() * 2 - 1) * m);
   }
-  drawRing(ctx, s);
+  drawRing(ctx, s, now);
   // Whoever is punching is drawn last, so their glove lands on top.
   const order = [...s.fighters].sort(
     (a, b) =>
@@ -52,50 +51,233 @@ export function drawFight(ctx: CanvasRenderingContext2D, s: FightState, now: num
 /* Ring + fighters                                                     */
 /* ------------------------------------------------------------------ */
 
-function drawRing(ctx: CanvasRenderingContext2D, s: FightState) {
+function drawRing(ctx: CanvasRenderingContext2D, s: FightState, now: number) {
   const r = ringRect(s);
   const pad = s.w * 0.025;
+  const mx = r.x + pad;
+  const my = r.y + pad;
+  const mw = r.w - 2 * pad;
+  const mh = r.h - 2 * pad;
+  const round = s.w * 0.03;
   ctx.save();
-  ctx.fillStyle = MAT;
+
+  // Apron round the ring, with the event name printed down both sides.
+  ctx.fillStyle = "#1a1030";
+  ctx.fillRect(r.x, r.y, r.w, r.h);
+  ctx.fillStyle = "rgba(255,255,255,0.05)";
+  for (let y = r.y; y < r.y + r.h; y += s.w * 0.03) ctx.fillRect(r.x, y, r.w, s.w * 0.012);
+  ctx.font = `900 ${pad * 0.62}px system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(255,210,61,0.45)";
+  for (const [x, a] of [
+    [r.x + pad * 0.5, -Math.PI / 2],
+    [r.x + r.w - pad * 0.5, Math.PI / 2],
+  ] as const) {
+    ctx.save();
+    ctx.translate(x, r.y + r.h / 2);
+    ctx.rotate(a);
+    ctx.fillText("★  CHAMPIONSHIP BOUT  ★", 0, 0);
+    ctx.restore();
+  }
+  drawFlashes(ctx, now, r, pad);
+
+  // Canvas mat lit by an overhead spotlight.
+  const cx = r.x + r.w / 2;
+  const cy = r.y + r.h / 2;
+  const light = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.hypot(mw, mh) * 0.6);
+  light.addColorStop(0, "#34346a");
+  light.addColorStop(0.6, "#212148");
+  light.addColorStop(1, "#141430");
+  ctx.fillStyle = light;
   ctx.beginPath();
-  ctx.roundRect(r.x + pad, r.y + pad, r.w - 2 * pad, r.h - 2 * pad, s.w * 0.03);
+  ctx.roundRect(mx, my, mw, mh, round);
   ctx.fill();
-  // Ropes
-  ctx.lineWidth = Math.max(1.5, s.w * 0.004);
-  ["rgba(255,255,255,0.18)", "rgba(255,77,109,0.35)", "rgba(61,155,255,0.35)"].forEach(
-    (c, i) => {
-      const inset = pad + i * s.w * 0.012;
-      ctx.strokeStyle = c;
+  // Woven canvas texture
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = "rgba(255,255,255,0.025)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const weave = s.w * 0.018;
+  for (let x = mx; x < mx + mw; x += weave) {
+    ctx.moveTo(x, my);
+    ctx.lineTo(x, my + mh);
+  }
+  for (let y = my; y < my + mh; y += weave) {
+    ctx.moveTo(mx, y);
+    ctx.lineTo(mx + mw, y);
+  }
+  ctx.stroke();
+  // Scuffs
+  ctx.fillStyle = "rgba(0,0,0,0.06)";
+  for (let i = 0; i < 7; i++) {
+    ctx.beginPath();
+    ctx.ellipse(
+      mx + mw * (0.15 + 0.7 * noise(i * 3.3)),
+      my + mh * (0.15 + 0.7 * noise(i * 5.1)),
+      s.w * (0.02 + 0.025 * noise(i)),
+      s.w * (0.01 + 0.012 * noise(i * 2)),
+      noise(i * 7) * Math.PI,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Logo in the middle of the canvas.
+  const lr = Math.min(mw, mh) * 0.2;
+  ctx.strokeStyle = "rgba(255,255,255,0.07)";
+  ctx.lineWidth = Math.max(2, s.w * 0.008);
+  ctx.beginPath();
+  ctx.arc(cx, cy, lr, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = Math.max(1, s.w * 0.003);
+  ctx.beginPath();
+  ctx.arc(cx, cy, lr * 0.82, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = "rgba(255,255,255,0.06)";
+  drawStarShape(ctx, cx, cy, lr * 0.55, lr * 0.23);
+  ctx.fillStyle = "rgba(255,77,109,0.08)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, lr, Math.PI / 2, Math.PI * 1.5);
+  ctx.arc(cx, cy, lr * 0.82, Math.PI * 1.5, Math.PI / 2, true);
+  ctx.fill();
+  ctx.fillStyle = "rgba(61,155,255,0.08)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, lr, -Math.PI / 2, Math.PI / 2);
+  ctx.arc(cx, cy, lr * 0.82, Math.PI / 2, -Math.PI / 2, true);
+  ctx.fill();
+
+  // Ropes: shadow on the canvas, the rope, then a shine along the top.
+  const ropes = ["#f2f2f7", "#ff4d6d", "#3d9bff"];
+  const ropeW = Math.max(2.5, s.w * 0.008);
+  ropes.forEach((c, i) => {
+    const inset = pad + i * s.w * 0.014;
+    const path = () => {
       ctx.beginPath();
-      ctx.roundRect(r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset, s.w * 0.03);
-      ctx.stroke();
-    },
-  );
-  // Corner posts and pads: Red's corner bottom-left, Blue's top-right,
-  // the other two are neutral (white).
-  const post = s.w * 0.022;
+      ctx.roundRect(r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset, round);
+    };
+    ctx.save();
+    ctx.translate(ropeW * 0.5, ropeW * 0.9);
+    ctx.strokeStyle = "rgba(0,0,0,0.35)";
+    ctx.lineWidth = ropeW;
+    path();
+    ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = c;
+    ctx.lineWidth = ropeW;
+    path();
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(255,255,255,0.45)";
+    ctx.lineWidth = ropeW * 0.3;
+    ctx.save();
+    ctx.translate(-ropeW * 0.2, -ropeW * 0.2);
+    path();
+    ctx.stroke();
+    ctx.restore();
+  });
+  // Rope ties binding the three ropes together along each side.
+  const tieSpan = 2 * s.w * 0.014 + ropeW;
+  ctx.fillStyle = "#d8d8e4";
+  for (const t of [1 / 3, 2 / 3]) {
+    for (const [x, y, horiz] of [
+      [r.x + r.w * t, r.y + pad - ropeW / 2, false],
+      [r.x + r.w * t, r.y + r.h - pad - tieSpan + ropeW / 2, false],
+      [r.x + pad - ropeW / 2, r.y + r.h * t, true],
+      [r.x + r.w - pad - tieSpan + ropeW / 2, r.y + r.h * t, true],
+    ] as const) {
+      if (horiz) ctx.fillRect(x, y - ropeW * 0.6, tieSpan, ropeW * 1.2);
+      else ctx.fillRect(x - ropeW * 0.6, y, ropeW * 1.2, tieSpan);
+    }
+  }
+
+  // Corner posts with padded turnbuckle covers: Red's corner bottom-left,
+  // Blue's top-right, the other two neutral (white).
+  const post = s.w * 0.034;
   for (const [x, y, c] of [
     [r.x + pad, r.y + pad, "#e8e8f0"],
     [r.x + r.w - pad, r.y + pad, "#3d9bff"],
     [r.x + pad, r.y + r.h - pad, "#ff4d6d"],
     [r.x + r.w - pad, r.y + r.h - pad, "#e8e8f0"],
   ] as const) {
-    ctx.fillStyle = c;
+    ctx.fillStyle = "rgba(0,0,0,0.4)";
+    ctx.beginPath();
+    ctx.roundRect(x - post + post * 0.25, y - post + post * 0.35, post * 2, post * 2, post * 0.5);
+    ctx.fill();
+    const g = ctx.createLinearGradient(x - post, y - post, x + post, y + post);
+    g.addColorStop(0, shade(c, 0.35));
+    g.addColorStop(1, shade(c, -0.35));
+    ctx.fillStyle = g;
     ctx.strokeStyle = "#14141f";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(x, y, post, 0, Math.PI * 2);
+    ctx.roundRect(x - post, y - post, post * 2, post * 2, post * 0.5);
     ctx.fill();
     ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.35)";
+    ctx.beginPath();
+    ctx.roundRect(x - post * 0.7, y - post * 0.75, post * 0.9, post * 0.35, post * 0.15);
+    ctx.fill();
   }
-  // Centre line
-  ctx.strokeStyle = "rgba(255,255,255,0.05)";
-  ctx.setLineDash([s.w * 0.02, s.w * 0.02]);
-  ctx.beginPath();
-  ctx.moveTo(r.x + pad * 2, r.y + r.h / 2);
-  ctx.lineTo(r.x + r.w - pad * 2, r.y + r.h / 2);
-  ctx.stroke();
   ctx.restore();
+}
+
+/** Photographers' flashes popping round the apron. */
+function drawFlashes(
+  ctx: CanvasRenderingContext2D,
+  now: number,
+  r: { x: number; y: number; w: number; h: number },
+  pad: number,
+) {
+  const slot = Math.floor(now / 140);
+  for (let k = 0; k < 3; k++) {
+    const seed = slot * 3 + k;
+    if (noise(seed * 1.7) > 0.25) continue;
+    const age = (now % 140) / 140;
+    const side = Math.floor(noise(seed * 2.3) * 4);
+    const t = noise(seed * 4.1);
+    const [x, y] =
+      side === 0
+        ? [r.x + pad * 0.5, r.y + r.h * t]
+        : side === 1
+          ? [r.x + r.w - pad * 0.5, r.y + r.h * t]
+          : side === 2
+            ? [r.x + r.w * t, r.y + pad * 0.4]
+            : [r.x + r.w * t, r.y + r.h - pad * 0.4];
+    const rad = pad * (1.6 - age);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+    g.addColorStop(0, `rgba(255,255,255,${0.9 * (1 - age)})`);
+    g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawStarShape(ctx: CanvasRenderingContext2D, x: number, y: number, ro: number, ri: number) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rr = i % 2 ? ri : ro;
+    ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** Deterministic 0–1 noise. */
+function noise(n: number) {
+  const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function shade(hex: string, k: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (c: number) => Math.round(k < 0 ? c * (1 + k) : c + (255 - c) * k);
+  return `rgb(${f((n >> 16) & 255)},${f((n >> 8) & 255)},${f(n & 255)})`;
 }
 
 const ease = (t: number) => 1 - (1 - t) * (1 - t);

@@ -95,6 +95,28 @@ export function playBattleEvents(events: BattleEvent[]) {
         sfx.tone({ freq: 300, to: 900, dur: 0.3, vol: 0.12, type: "triangle" });
         break;
 
+      case "jump":
+        sfx.noise({ dur: 0.12, vol: 0.1, filter: "bandpass", freq: 700, to: 1400, q: 1 });
+        sfx.tone({ freq: 220, to: 380, dur: 0.12, vol: 0.06, type: "triangle" });
+        break;
+
+      case "land":
+        sfx.noise({ dur: 0.08, vol: 0.14, filter: "lowpass", freq: 500 });
+        break;
+
+      case "duck":
+        sfx.noise({ dur: 0.1, vol: 0.08, filter: "bandpass", freq: e.down ? 600 : 1000, q: 1.2 });
+        break;
+
+      case "switch": // click-clack
+        sfx.noise({ dur: 0.03, vol: 0.14, filter: "highpass", freq: 2500 });
+        sfx.noise({ dur: 0.04, vol: 0.12, filter: "bandpass", freq: 1300, delay: 0.07 });
+        break;
+
+      case "covered": // round thuds into the cover you're ducked behind
+        sfx.noise({ dur: 0.06, vol: 0.12, filter: "lowpass", freq: 800 });
+        break;
+
       case "win":
         [392, 523.25, 659.25, 783.99].forEach((f, i) =>
           sfx.tone({ freq: f, dur: i === 3 ? 0.7 : 0.16, vol: 0.14, type: "square", delay: 0.4 + i * 0.14 }),

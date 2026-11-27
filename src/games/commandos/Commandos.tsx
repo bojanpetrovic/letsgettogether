@@ -6,6 +6,7 @@ import { InfoCard, Label, OptionGroup, SetupScreen } from "@/components/SetupUI"
 import { Battlefield } from "./Battlefield";
 import { COMMANDOS, type BattleConfig } from "./engine";
 import { buildMap, COLS, MAPS, ROWS, type Tile } from "./maps";
+import { PALETTES } from "./themes";
 
 const LIVES_OPTIONS = [3, 5, 7] as const;
 
@@ -72,9 +73,19 @@ export function Commandos() {
             sniper, rockets, bombs. White boxes are med kits.
           </li>
           <li>
+            <b className="text-white">Double-tap MOVE</b> to jump: over crates, sandbags and rocks,
+            or down off a ledge. <b className="text-white">Triple-tap</b> to duck (again to stand):
+            slower, harder to hit, and fully covered behind low cover or in a trench.
+          </li>
+          <li>
+            <b className="text-white">Weapons you pick up</b> go in your bag. Tap the weapon box at
+            the top of your side to switch. You lose them all if you go down.
+          </li>
+          <li>
             <b className="text-white">Hide</b> in bushes (you fade out until you fire).{" "}
-            <b className="text-white">Climb</b> towers by their ladders to shoot over crates and
-            sandbags. Shoot crates open, and keep away from red barrels.
+            <b className="text-white">Take the high ground</b>: hills, rooftops and towers (up ramps,
+            stairs and ladders) let you shoot over crates and sandbags. Shoot crates open, and keep
+            away from red barrels.
           </li>
         </ul>
       </InfoCard>
@@ -94,20 +105,38 @@ export function Commandos() {
   );
 }
 
-const THUMB_COLORS: Record<Tile, string> = {
-  ".": "#5b6b3c",
-  "#": "#8f8b82",
-  c: "#b07a40",
-  s: "#d9c58f",
-  b: "#2f7a35",
-  T: "#9c6b38",
-  H: "#c08a4a",
-  x: "#c0322b",
-  "~": "#2f6f8f",
-};
-
 function MapThumb({ id }: { id: string }) {
-  const map = buildMap(MAPS.find((m) => m.id === id)!);
+  const def = MAPS.find((m) => m.id === id)!;
+  const map = buildMap(def);
+  const pal = PALETTES[def.theme];
+  const color = (t: Tile, g: number) => {
+    switch (t) {
+      case "#":
+        return pal.wallTop;
+      case "c":
+        return "#b07a40";
+      case "s":
+        return pal.bags[0];
+      case "x":
+        return "#c0322b";
+      case "o":
+        return pal.rock[0];
+      case "Y":
+        return pal.tree[0];
+      case "b":
+        return pal.bush[0];
+      case "T":
+        return "#9c6b38";
+      case "H":
+        return "#c08a4a";
+      case "L":
+        return "#ffd23d";
+      case "~":
+        return pal.water;
+      default:
+        return g >= 0.75 ? pal.high : g <= -0.75 ? pal.low : pal.ground[0];
+    }
+  };
   return (
     <svg
       viewBox={`0 0 ${COLS} ${ROWS}`}
@@ -115,8 +144,9 @@ function MapThumb({ id }: { id: string }) {
       shapeRendering="crispEdges"
     >
       {map.tiles.map((t, i) => (
-        <rect key={i} x={i % COLS} y={Math.floor(i / COLS)} width={1} height={1} fill={THUMB_COLORS[t]} />
+        <rect key={i} x={i % COLS} y={Math.floor(i / COLS)} width={1} height={1} fill={color(t, map.ground[i])} />
       ))}
+      {def.night && <rect x={0} y={0} width={COLS} height={ROWS} fill="rgba(5,8,30,0.55)" />}
     </svg>
   );
 }

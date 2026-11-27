@@ -8,11 +8,13 @@ import { Raceway } from "./Raceway";
 import { normalizedShape, TRACKS } from "./tracks";
 
 const LAP_OPTIONS = [3, 5, 8] as const;
+const ITEM_OPTIONS = ["On", "Off"] as const;
 
 export function Racing() {
   const router = useRouter();
   const [trackId, setTrackId] = useState(TRACKS[0].id);
   const [laps, setLaps] = useState<(typeof LAP_OPTIONS)[number]>(3);
+  const [items, setItems] = useState<(typeof ITEM_OPTIONS)[number]>("On");
   const [config, setConfig] = useState<RaceConfig | null>(null);
 
   if (config) {
@@ -30,8 +32,8 @@ export function Racing() {
   return (
     <SetupScreen
       title="Mini Racers"
-      intro="Two cars, one circuit. Steer, floor it, and brake for the corners. First across the line after the last lap wins."
-      onStart={() => setConfig({ trackId, laps })}
+      intro="Two cars, one circuit. Steer, floor it, brake for the corners, and watch out for oil. First across the line after the last lap wins."
+      onStart={() => setConfig({ trackId, laps, items: items === "On" })}
     >
       <section className="flex flex-col gap-3">
         <Label>Track</Label>
@@ -56,6 +58,7 @@ export function Racing() {
       </section>
 
       <OptionGroup label="Laps" options={LAP_OPTIONS} value={laps} onChange={setLaps} />
+      <OptionGroup label="Power-ups" options={ITEM_OPTIONS} value={items} onChange={setItems} />
 
       <InfoCard title="Your controls">
         <ul className="flex flex-col gap-1.5">
@@ -68,6 +71,13 @@ export function Racing() {
             swipe <b className="text-white">up</b> for gas (further = faster),{" "}
             <b className="text-white">down</b> to brake. Keep pulling down once
             stopped to reverse. Let go to coast.
+          </li>
+          <li>
+            <b className="text-white">Item boxes</b> (the glowing ? blocks) give you a power-up; tap
+            the round button next to your wheel to use it. <b className="text-white">Oil</b> drops a
+            slick behind you, <b className="text-white">Rocket</b> chases down the car ahead,{" "}
+            <b className="text-white">Nitro</b> is a burst of speed, and a{" "}
+            <b className="text-white">Shield</b> soaks up one hit.
           </li>
           <li>Grass slows you right down, so stay on the tarmac. Brake before the tight corners.</li>
         </ul>

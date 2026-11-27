@@ -34,6 +34,45 @@ export function playRaceEvents(events: RaceEvent[]) {
         sfx.noise({ dur: 0.1, vol: 0.2, filter: "lowpass", freq: 900 });
         break;
 
+      case "item": // slot-machine ticks, then a ding
+        for (let i = 0; i < 6; i++) sfx.tone({ freq: 900 + i * 90, dur: 0.04, vol: 0.07, type: "square", delay: i * 0.11 });
+        sfx.tone({ freq: 1568, dur: 0.25, vol: 0.12, type: "triangle", delay: 0.75 });
+        break;
+
+      case "oil": // glug + splat
+        sfx.tone({ freq: 260, to: 120, dur: 0.18, vol: 0.14, type: "sine" });
+        sfx.noise({ dur: 0.18, vol: 0.18, filter: "lowpass", freq: 700, delay: 0.08 });
+        break;
+
+      case "nitro": // whoosh up
+        sfx.noise({ dur: 0.9, vol: 0.22, filter: "bandpass", freq: 400, to: 3000, q: 1.5, attack: 0.05 });
+        sfx.tone({ freq: 220, to: 660, dur: 0.6, vol: 0.08, type: "sawtooth" });
+        break;
+
+      case "rocket":
+        sfx.noise({ dur: 0.5, vol: 0.2, filter: "bandpass", freq: 600, to: 2400, q: 1.2, attack: 0.03 });
+        sfx.tone({ freq: 140, to: 80, dur: 0.2, vol: 0.12 });
+        break;
+
+      case "blast":
+        sfx.noise({ dur: 0.7, vol: 0.4, filter: "lowpass", freq: 1000, to: 120 });
+        sfx.tone({ freq: 90, to: 30, dur: 0.5, vol: 0.35 });
+        break;
+
+      case "shield":
+        sfx.tone({ freq: 440, to: 880, dur: 0.35, vol: 0.12, type: "triangle" });
+        sfx.tone({ freq: 660, to: 1320, dur: 0.35, vol: 0.06, type: "sine", delay: 0.05 });
+        break;
+
+      case "blocked": // shield pops
+        sfx.tone({ freq: 1200, to: 300, dur: 0.25, vol: 0.12, type: "triangle" });
+        break;
+
+      case "spin": // tyre screech
+        sfx.noise({ dur: 0.8, vol: 0.18, filter: "bandpass", freq: 2600, to: 1500, q: 6 });
+        sfx.tone({ freq: 700, to: 300, dur: 0.7, vol: 0.05, type: "sawtooth" });
+        break;
+
       case "finish": // chequered flag fanfare + crowd
         [523.25, 659.25, 783.99, 1046.5].forEach((f, i) =>
           sfx.tone({ freq: f, dur: i === 3 ? 0.6 : 0.15, vol: 0.14, type: "square", delay: i * 0.12 }),
