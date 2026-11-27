@@ -1,0 +1,228 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import { GameShell } from "@/components/GameShell";
+import {
+  COMMANDOS,
+  createBattle,
+  resizeBattle,
+  step,
+  zoneHeight,
+  type BattleConfig,
+  type BattleState,
+} from "./engine";
+import { drawBattle, stickRadius, type StickView, type SticksView } from "./render";
+import { playBattleEvents } from "./sounds";
+
+interface Props {
+  config: BattleConfig;
+  onChangeSetup: () => void;
+  onQuit: () => void;
+}
+
+export function Battlefield({ config, onChangeSetup, onQuit }: Props) {
+  return (
+    // Both top corners hold Blue's sticks, so pause sits top-centre.
+    <GameShell onChangeSetup={onChangeSetup} onQuit={onQuit} pauseButton="top-center">
+      {({ paused, pause, finish }) => (
+        <Battle
+          config={config}
+          paused={paused}
+          onPause={pause}
+          onFinish={(w) => finish(COMMANDOS[w])}
+        />
+      )}
+    </GameShell>
+  );
+}
+
+/** A finger on one of the thumb sticks. Sticks float: they start where you touch. */
+interface Grip {
+  player: number;
+  stick: "move" | "aim";
+  view: StickView;
+}
+
+function Battle({
+  config,
+  paused,
+  onPause,
+  onFinish,
+}: {
+  config: BattleConfig;
+  paused: boolean;
+  onPause: () => void;
+  onFinish: (winner: number) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pausedRef = useRef(paused);
+  const callbacks = useRef({ onPause, onFinish });
+
+  useEffect(() => {
+    pausedRef.current = paused;
+  }, [paused]);
+  useEffect(() => {
+    callbacks.current = { onPause, onFinish };
+  }, [onPause, onFinish]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const ctx = canvas.getContext("2d")!;
+    let state: BattleState | null = null;
+    let dpr = 1;
+    let raf = 0;
+    let last = performance.now();
+    let reported = false;
+    const grips = new Map<number, Grip>();
+
+    const fit = () => {
+      const rect = canvas.getBoundingClientRect();
+      dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      if (!state) {
+        state = createBattle(config, rect.width, rect.height);
+        if (process.env.NODE_ENV === "development") {
+          (window as unknown as { __commandos: BattleState }).__commandos = state;
+        }
+      } else resizeBattle(state, rect.width, rect.height);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(canvas);
+
+    const point = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+
+    /** Stick value (-1…1 per axis, length ≤ 1) in screen directions. */
+    const stickValue = (s: BattleState, v: StickView) => {
+      const R = stickRadius(s);
+      let x = (v.kx - v.ox) / R;
+      let y = (v.ky - v.oy) / R;
+      const m = Math.hypot(x, y);
+      if (m > 1) {
+        x /= m;
+        y /= m;
+      }
+      return { x, y };
+    };
+
+    const onDown = (e: PointerEvent) => {
+      e.preventDefault();
+      if (!state || pausedRef.current) return;
+      const { x, y } = point(e);
+      const z = zoneHeight(state);
+      const player = y > state.h - z ? 0 : y < z ? 1 : -1;
+      if (player < 0) return;
+      // Each player's left half is MOVE, right half is AIM (Blue sits upside down).
+      const leftOfThem = player === 0 ? x < state.w / 2 : x > state.w / 2;
+      const stick = leftOfThem ? "move" : "aim";
+      for (const g of grips.values()) if (g.player === player && g.stick === stick) return;
+      grips.set(e.pointerId, { player, stick, view: { ox: x, oy: y, kx: x, ky: y } });
+    };
+    const onMove = (e: PointerEvent) => {
+      const g = grips.get(e.pointerId);
+      if (!g || !state) return;
+      const { x, y } = point(e);
+      const R = stickRadius(state);
+      let dx = x - g.view.ox;
+      let dy = y - g.view.oy;
+      const d = Math.hypot(dx, dy);
+      if (d > R * 1.6) {
+        // Dragged far past the edge: the stick follows the thumb.
+        g.view.ox += (dx / d) * (d - R * 1.6);
+        g.view.oy += (dy / d) * (d - R * 1.6);
+        dx = x - g.view.ox;
+        dy = y - g.view.oy;
+      }
+      const m = Math.min(1, R / Math.max(1e-6, Math.hypot(dx, dy)));
+      g.view.kx = g.view.ox + dx * m;
+      g.view.ky = g.view.oy + dy * m;
+    };
+    const onUp = (e: PointerEvent) => {
+      const g = grips.get(e.pointerId);
+      grips.delete(e.pointerId);
+      if (!g || !state) return;
+      // Bombs are thrown when you let go of the aim stick.
+      if (g.stick === "aim" && state.soldiers[g.player].weapon === "grenade" && e.type === "pointerup") {
+        state.controls[g.player].throwAt = stickValue(state, g.view);
+      }
+    };
+    const block = (ev: Event) => ev.preventDefault();
+
+    canvas.addEventListener("pointerdown", onDown);
+    canvas.addEventListener("pointermove", onMove);
+    canvas.addEventListener("pointerup", onUp);
+    canvas.addEventListener("pointercancel", onUp);
+    canvas.addEventListener("touchstart", block, { passive: false });
+    canvas.addEventListener("contextmenu", block);
+
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") callbacks.current.onPause();
+    };
+    document.addEventListener("visibilitychange", onHidden);
+
+    const sticksFor = (): SticksView[] => {
+      const out: SticksView[] = [
+        { move: null, aim: null },
+        { move: null, aim: null },
+      ];
+      for (const g of grips.values()) out[g.player][g.stick] = g.view;
+      return out;
+    };
+
+    const syncControls = (s: BattleState, sticks: SticksView[]) => {
+      for (const i of [0, 1]) {
+        const c = s.controls[i];
+        const mv = sticks[i].move;
+        const am = sticks[i].aim;
+        c.move = mv ? stickValue(s, mv) : { x: 0, y: 0 };
+        c.aim = am ? stickValue(s, am) : { x: 0, y: 0 };
+        c.aiming = am !== null;
+      }
+    };
+
+    const frame = (now: number) => {
+      // Schedule the next frame first, so one bad frame can never freeze the game.
+      raf = requestAnimationFrame(frame);
+      const dt = Math.min(1 / 30, (now - last) / 1000);
+      last = now;
+      if (!state) return;
+      const sticks = sticksFor();
+      if (!pausedRef.current) {
+        syncControls(state, sticks);
+        step(state, dt);
+        try {
+          playBattleEvents(state.events);
+        } catch (err) {
+          console.error("Sound failed", err);
+        }
+        state.events.length = 0;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawBattle(ctx, state, sticks, now);
+      if (state.phase === "over" && !reported && state.winner !== null) {
+        reported = true;
+        const w = state.winner;
+        setTimeout(() => callbacks.current.onFinish(w), 1800);
+      }
+    };
+    raf = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      canvas.removeEventListener("pointerdown", onDown);
+      canvas.removeEventListener("pointermove", onMove);
+      canvas.removeEventListener("pointerup", onUp);
+      canvas.removeEventListener("pointercancel", onUp);
+      canvas.removeEventListener("touchstart", block);
+      canvas.removeEventListener("contextmenu", block);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+  }, [config]);
+
+  return <canvas ref={canvasRef} />;
+}

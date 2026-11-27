@@ -64,7 +64,7 @@ export function Boxing() {
       <InfoCard title="Stamina and damage">
         <ul className="flex flex-col gap-1.5">
           <li>Every punch costs stamina (yellow bar). Tired punches are slow and weak; empty means no punches.</li>
-          <li>Guarding slows your recovery, and blocking costs stamina. Block with nothing left and your guard breaks.</li>
+          <li>You get your breath back behind your guard, but every punch you block costs stamina. Block with nothing left and your guard breaks.</li>
           <li>Taking hits makes your buttons <b className="text-white">shrink and wobble</b>. A flurry of hits leaves you dizzy.</li>
         </ul>
       </InfoCard>
