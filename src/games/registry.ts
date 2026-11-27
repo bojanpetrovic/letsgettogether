@@ -44,4 +44,11 @@ export const GAMES: GameInfo[] = [
     players: "2 players",
     colors: ["#ff4d6d", "#5b6b3c", "#9c6b38", "#3d9bff"],
   },
+  {
+    slug: "pool",
+    title: "8-Ball Pool",
+    tagline: "One finger bridges, the other swipes the cue. Sink the 8.",
+    players: "2 players",
+    colors: ["#ff4d6d", "#1a7a4a", "#f6c519", "#3d9bff"],
+  },
 ];
