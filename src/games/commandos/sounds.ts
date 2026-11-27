@@ -1,0 +1,105 @@
+import { sfx } from "@/lib/sound";
+import type { BattleEvent } from "./engine";
+
+/** Play the sound for each battle event (synthesised, see lib/sound.ts). */
+export function playBattleEvents(events: BattleEvent[]) {
+  for (const e of events) {
+    switch (e.type) {
+      case "count":
+        sfx.tone({ freq: 440, dur: 0.18, vol: 0.15, type: "square" });
+        break;
+
+      case "go":
+        sfx.tone({ freq: 660, dur: 0.12, vol: 0.16, type: "square" });
+        sfx.tone({ freq: 880, dur: 0.4, vol: 0.16, type: "square", delay: 0.1 });
+        break;
+
+      case "shot":
+        switch (e.weapon) {
+          case "pistol":
+            sfx.noise({ dur: 0.07, vol: 0.22, filter: "bandpass", freq: 1800, q: 0.8 });
+            sfx.tone({ freq: 220, to: 90, dur: 0.06, vol: 0.12, type: "square" });
+            break;
+          case "mg":
+            sfx.noise({ dur: 0.045, vol: 0.16, filter: "bandpass", freq: 2300, q: 0.9 });
+            sfx.tone({ freq: 160, to: 80, dur: 0.04, vol: 0.08, type: "square" });
+            break;
+          case "shotgun":
+            sfx.noise({ dur: 0.22, vol: 0.38, filter: "lowpass", freq: 1700, to: 400 });
+            sfx.tone({ freq: 130, to: 45, dur: 0.18, vol: 0.25 });
+            sfx.noise({ dur: 0.05, vol: 0.1, filter: "highpass", freq: 3000, delay: 0.35 }); // pump
+            sfx.noise({ dur: 0.05, vol: 0.1, filter: "highpass", freq: 2500, delay: 0.45 });
+            break;
+          case "sniper":
+            sfx.noise({ dur: 0.3, vol: 0.3, filter: "bandpass", freq: 3200, to: 900, q: 0.6 });
+            sfx.tone({ freq: 1500, to: 180, dur: 0.14, vol: 0.12, type: "sawtooth" });
+            break;
+          case "rocket":
+            sfx.noise({ dur: 0.6, vol: 0.22, filter: "bandpass", freq: 500, to: 2200, q: 1.2, attack: 0.04 });
+            sfx.tone({ freq: 90, to: 60, dur: 0.2, vol: 0.18 });
+            break;
+          default:
+            break;
+        }
+        break;
+
+      case "throw":
+        sfx.noise({ dur: 0.18, vol: 0.1, filter: "bandpass", freq: 900, to: 2400, q: 1.5, attack: 0.03 });
+        break;
+
+      case "hit":
+        sfx.tone({ freq: 170, to: 70, dur: 0.09, vol: 0.2, type: "square" });
+        sfx.noise({ dur: 0.05, vol: 0.12, filter: "lowpass", freq: 900 });
+        break;
+
+      case "ricochet":
+        sfx.tone({ freq: 2600 + Math.random() * 800, to: 1300, dur: 0.12, vol: 0.05 });
+        break;
+
+      case "crate":
+        sfx.noise({ dur: 0.08, vol: 0.18, filter: "bandpass", freq: 520, q: 2 });
+        sfx.tone({ freq: 190, to: 140, dur: 0.06, vol: 0.1, type: "triangle" });
+        break;
+
+      case "boom": {
+        const k = Math.min(1.4, e.size / 1.6);
+        sfx.noise({ dur: 0.9 * k, vol: 0.5, filter: "lowpass", freq: 1100, to: 110, attack: 0.004 });
+        sfx.tone({ freq: 85, to: 28, dur: 0.6 * k, vol: 0.45 });
+        break;
+      }
+
+      case "pickup":
+        if (e.kind === "medkit") {
+          [523.25, 659.25, 783.99, 1046.5].forEach((f, i) =>
+            sfx.tone({ freq: f, dur: 0.14, vol: 0.12, type: "triangle", delay: i * 0.06 }),
+          );
+        } else {
+          // Ka-chunk: gun cocked.
+          sfx.noise({ dur: 0.04, vol: 0.18, filter: "highpass", freq: 2500 });
+          sfx.noise({ dur: 0.05, vol: 0.18, filter: "bandpass", freq: 1200, delay: 0.09 });
+          sfx.tone({ freq: 660, dur: 0.08, vol: 0.08, type: "triangle", delay: 0.15 });
+          sfx.tone({ freq: 990, dur: 0.12, vol: 0.08, type: "triangle", delay: 0.22 });
+        }
+        break;
+
+      case "empty":
+        sfx.tone({ freq: 1300, dur: 0.03, vol: 0.1, type: "square" });
+        sfx.tone({ freq: 1300, dur: 0.03, vol: 0.1, type: "square", delay: 0.08 });
+        break;
+
+      case "down":
+        sfx.tone({ freq: 420, to: 70, dur: 0.7, vol: 0.16, type: "sawtooth" });
+        break;
+
+      case "respawn":
+        sfx.tone({ freq: 300, to: 900, dur: 0.3, vol: 0.12, type: "triangle" });
+        break;
+
+      case "win":
+        [392, 523.25, 659.25, 783.99].forEach((f, i) =>
+          sfx.tone({ freq: f, dur: i === 3 ? 0.7 : 0.16, vol: 0.14, type: "square", delay: 0.4 + i * 0.14 }),
+        );
+        break;
+    }
+  }
+}

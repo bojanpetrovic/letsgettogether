@@ -6,8 +6,8 @@
  *
  * - A punch winds up briefly, then lands on the opponent's guard on the same
  *   side of the screen (my left hand meets their right guard).
- * - Holding Guard blocks (small chip damage) but costs stamina per block and
- *   slows stamina recovery; a guard with no stamina behind it breaks.
+ * - Holding Guard blocks (small chip damage). Stamina keeps recovering behind
+ *   it, but each block costs some; a guard with no stamina behind it breaks.
  *   Raising it just before impact is a Parry: no damage, attacker stunned.
  * - Punching costs stamina. Low stamina → weaker, slower punches; empty →
  *   no punches until it recovers.
@@ -489,14 +489,8 @@ export function step(s: FightState, dt: number) {
       else f.hp = Math.min(f.maxHp, f.hp + HP_REGEN * f.maxHp * dt);
     }
     if (f.regenDelay > 0) f.regenDelay -= dt;
-    else {
-      // Guarding is tiring: one guard halves recovery, two stop it.
-      const guards = Number(f.hands[0].guard) + Number(f.hands[1].guard);
-      f.stamina = Math.min(
-        MAX_STAMINA,
-        f.stamina + STAMINA_REGEN * (1 - guards / 2) * dt,
-      );
-    }
+    // Recovers whether or not the guard is up (blocking a punch still costs stamina).
+    else f.stamina = Math.min(MAX_STAMINA, f.stamina + STAMINA_REGEN * dt);
   }
 
   if (s.phase === "intro") {
