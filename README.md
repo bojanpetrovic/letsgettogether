@@ -1,36 +1,40 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Let's Get Together
 
-## Getting Started
+Party games for several players sharing **one phone screen**. Built with Next.js (App Router), every page is static.
 
-First, run the development server:
+## Run it
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev      # http://localhost:3100 (also on your LAN: http://<your-computer-IP>:3100)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+To play on a phone, connect it to the same Wi-Fi and open `http://<your-computer-IP>:3100`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Fullscreen
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+- **Android (Chrome):** tapping **Start** in a game switches to fullscreen and locks portrait.
+- **iPhone:** Safari has no fullscreen API. Use *Share → Add to Home Screen* and launch from the icon instead (a PWA manifest is included).
 
-## Learn More
+## Project layout
 
-To learn more about Next.js, take a look at the following resources:
+```
+src/app/page.tsx                 Game list (reads src/games/registry.ts)
+src/app/games/<slug>/page.tsx    One route per game
+src/games/registry.ts            Add new games here
+src/games/<slug>/                Game code (engine.ts = pure logic, render.ts = canvas, *.tsx = UI)
+src/lib/device.ts                Fullscreen, wake lock, standalone detection
+src/app/globals.css              .game-surface: blocks scroll/zoom/selection for multi-touch play
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Games
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- **Paddle Battle** (2–4 players): each player guards one edge of the phone with a paddle. Miss the ball and you lose a life. With 3–4 players the arena is a square so every edge is equal.
+  Optional power-ups (`src/games/paddle-battle/powerups.ts`) go to whoever hit the ball last: Big paddle, Shrink ray, Deep freeze, Shield, Multi-ball, Extra life.
+  In development the live game state is available in the browser console as `window.__paddleBattle`.
 
-## Deploy on Vercel
+## Adding a game
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+1. Create `src/games/<slug>/` with a client component.
+2. Add `src/app/games/<slug>/page.tsx` that renders it.
+3. Add an entry to `src/games/registry.ts`.
