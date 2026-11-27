@@ -35,6 +35,8 @@ src/app/globals.css              .game-surface: blocks scroll/zoom/selection for
 
 - **Boxing** (2 players): each fighter has Punch + Guard for each hand. Punches wind up (watch the glove pull back), guards block the punch from the same side of the screen, raising the guard just before impact parries. Punching drains stamina (tired punches are slower and weaker); taking hits shrinks your buttons and makes them wobble. Dev console: `window.__boxing`.
 
+- **Finger Football** (2 players): each player manages a team of two little footballers. Drag one and it runs after your finger (top speed capped); touching empty grass in your half sends your nearest free player there. Running into the ball kicks it (faster run = harder kick), a player standing still traps it, so you can pass and keep goal. Players barge each other aside. First to 3/5/7 goals. Dev console: `window.__football`.
+
 Sound effects are synthesised with the Web Audio API in `src/lib/sound.ts` (no audio files). Engines push events (`state.events`) and each game's `sounds.ts` turns them into sounds. Sound is unlocked by the Start tap; a mute toggle is on every setup screen and in the pause menu.
 
 Shared building blocks: `src/components/GameShell.tsx` (safe area, wake lock, pause menu, winner screen) and `src/components/SetupUI.tsx` (setup screen frame, option tiles, info cards).

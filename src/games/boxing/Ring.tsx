@@ -164,13 +164,20 @@ function Fight({
     };
 
     const frame = (now: number) => {
+      // Schedule the next frame first, so one bad frame can never freeze the game.
+      raf = requestAnimationFrame(frame);
       const dt = Math.min(1 / 30, (now - last) / 1000);
       last = now;
       if (state) {
         if (!pausedRef.current) {
           syncGuards(state);
           step(state, dt);
-          playFightEvents(state.events);
+          try {
+            playFightEvents(state.events);
+          } catch (err) {
+            // Sound is a nice-to-have: never let it stop the game.
+            console.error("Sound failed", err);
+          }
           state.events.length = 0;
           const landed = state.fighters[0].landed + state.fighters[1].landed;
           if (landed > lastLanded) navigator.vibrate?.(25);
@@ -185,7 +192,6 @@ function Fight({
           setTimeout(() => callbacks.current.onKO(w), 1100);
         }
       }
-      raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
 

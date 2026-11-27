@@ -28,8 +28,8 @@ export default function Home() {
               className="flex items-center gap-4 rounded-3xl bg-white/5 p-4 ring-1 ring-white/10 transition active:scale-[0.98] active:bg-white/10"
             >
               <div className="grid h-16 w-16 shrink-0 grid-cols-2 gap-1.5 rounded-2xl bg-black/40 p-2.5">
-                {game.colors.map((c) => (
-                  <span key={c} className="rounded-md" style={{ background: c }} />
+                {game.colors.map((c, i) => (
+                  <span key={i} className="rounded-md" style={{ background: c }} />
                 ))}
               </div>
               <div className="min-w-0">
