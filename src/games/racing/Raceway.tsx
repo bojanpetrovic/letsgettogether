@@ -42,10 +42,13 @@ export function Raceway({ config, onChangeSetup, onQuit }: Props) {
 
 type Grip =
   | { kind: "wheel"; player: number; lastX: number }
-  | { kind: "pedal"; player: number; pedal: "gas" | "brake" | null; amount: number };
+  | { kind: "lever"; player: number; startY: number; value: number };
 
-/** Pedal position (0 = bottom, 1 = top) → throttle; the ends saturate. */
-const throttleAt = (up: number) => Math.max(0.2, Math.min(1, (up - 0.05) / 0.8));
+/** Swiping this fraction of the lever's height from where you touched = full gas/brake. */
+const LEVER_TRAVEL = 0.45;
+
+/** Sideways swipe for full lock, in wheel radii (bigger = gentler steering). */
+const STEER_SWIPE = 1.8;
 
 const inRect = (r: Rect, x: number, y: number, pad: number) =>
   x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad;
@@ -104,26 +107,6 @@ function Race({
       return { x: e.clientX - rect.left, y: e.clientY - rect.top };
     };
 
-    /**
-     * Which pedal (if any) of this player is under the point, and for gas how
-     * far it is pushed: the further up the pedal (towards the track), the more
-     * throttle. Swipe up and down to set it.
-     */
-    const pedalAt = (s: RaceState, player: number, x: number, y: number) => {
-      const c = controlsFor(s, player);
-      const pad = s.w * 0.02;
-      if (inRect(c.brake, x, y, pad)) return { pedal: "brake" as const, amount: 1 };
-      // Generous vertically, so overshooting the ends keeps min/full throttle.
-      if (x >= c.gas.x - pad && x <= c.gas.x + c.gas.w + pad) {
-        const g = c.gas;
-        if (y >= g.y - g.h * 0.6 && y <= g.y + g.h * 1.6) {
-          const up = player === 0 ? (g.y + g.h - y) / g.h : (y - g.y) / g.h;
-          return { pedal: "gas" as const, amount: throttleAt(up) };
-        }
-      }
-      return { pedal: null, amount: 0 };
-    };
-
     const onDown = (e: PointerEvent) => {
       e.preventDefault();
       sfx.unlock();
@@ -135,9 +118,9 @@ function Race({
           grips.set(e.pointerId, { kind: "wheel", player, lastX: x });
           return;
         }
-        const hit = pedalAt(state, player, x, y);
-        if (hit.pedal) {
-          grips.set(e.pointerId, { kind: "pedal", player, ...hit });
+        // The lever: wherever the finger lands is neutral.
+        if (inRect(c.lever, x, y, state.w * 0.03)) {
+          grips.set(e.pointerId, { kind: "lever", player, startY: y, value: 0 });
           return;
         }
       }
@@ -146,18 +129,21 @@ function Race({
       const g = grips.get(e.pointerId);
       if (!g || !state) return;
       const { x, y } = point(e);
-      if (g.kind === "pedal") {
-        // Slide between gas and brake without lifting.
-        Object.assign(g, pedalAt(state, g.player, x, y));
+      if (g.kind === "lever") {
+        // Swipe up (towards the track) for gas, down for brake/reverse.
+        // The finger may leave the lever; it just saturates.
+        const travel = controlsFor(state, g.player).lever.h * LEVER_TRAVEL;
+        const up = (g.startY - y) * (g.player === 0 ? 1 : -1);
+        g.value = Math.max(-1, Math.min(1, up / travel));
         return;
       }
-      // Steering: swipe left/right. Sliding one wheel-radius sideways is
-      // full lock; Blue sits upside down, so their right is screen left.
+      // Steering: swipe left/right. Sliding STEER_SWIPE wheel-radii sideways
+      // is full lock; Blue sits upside down, so their right is screen left.
       const r = controlsFor(state, g.player).wheel.r;
       const dx = (x - g.lastX) * (g.player === 0 ? 1 : -1);
       g.lastX = x;
       const ctl = state.controls[g.player];
-      ctl.wheel = Math.max(-WHEEL_MAX, Math.min(WHEEL_MAX, ctl.wheel + (dx / r) * WHEEL_MAX));
+      ctl.wheel = Math.max(-WHEEL_MAX, Math.min(WHEEL_MAX, ctl.wheel + (dx / (r * STEER_SWIPE)) * WHEEL_MAX));
     };
     const onUp = (e: PointerEvent) => {
       grips.delete(e.pointerId);
@@ -180,14 +166,12 @@ function Race({
       for (const player of [0, 1]) {
         const ctl = s.controls[player];
         ctl.wheelHeld = false;
-        ctl.gas = 0;
-        ctl.brake = false;
+        ctl.pedal = 0; // let go of the lever and it springs back to neutral
       }
       for (const g of grips.values()) {
         const ctl = s.controls[g.player];
         if (g.kind === "wheel") ctl.wheelHeld = true;
-        else if (g.pedal === "gas") ctl.gas = Math.max(ctl.gas, g.amount);
-        else if (g.pedal === "brake") ctl.brake = true;
+        else ctl.pedal = g.value;
       }
     };
 
@@ -197,7 +181,7 @@ function Race({
         const eng = engines[i];
         if (!eng) continue;
         if (pausedRef.current) eng.silence();
-        const gas = s.controls[i].gas;
+        const gas = Math.max(0, s.controls[i].pedal);
         if (s.phase === "countdown") eng.set(gas * 0.45, gas > 0);
         else eng.set(s.cars[i].finished ? 0 : speedRatio(s, s.cars[i]), gas > 0);
       }

@@ -2,8 +2,9 @@
  * Mini Racers — pure game logic (no React, no DOM).
  *
  * Two cars race laps around a top-down circuit in the middle of the screen.
- * Each player has a steering wheel, a gas pedal and a brake pedal (brake
- * reverses once stopped) in their own control zone at their end.
+ * Each player has a steering wheel and a single throttle/brake lever (up for
+ * gas, down for brake, held down once stopped to reverse) in their own
+ * control zone at their end.
  */
 
 import { buildTrack, TRACKS, type Track } from "./tracks";
@@ -22,9 +23,11 @@ export interface Controls {
   /** Wheel rotation in radians (+ = clockwise = turn right). */
   wheel: number;
   wheelHeld: boolean;
-  /** Throttle 0 (off) … 1 (floored): how far up the gas pedal the finger is. */
-  gas: number;
-  brake: boolean;
+  /**
+   * The throttle/brake lever, -1 … 1: positive is gas, negative is brake
+   * (and, once stopped, reverse). 0 = coasting.
+   */
+  pedal: number;
 }
 
 export interface Car {
@@ -92,11 +95,13 @@ const TOP_SPEED = 0.5;
 const RESPONSE = 1.5;
 const BRAKE = 1.7; // × top speed per second
 const REVERSE_TOP = 0.3; // × top speed
+/** Brake beyond this (0–1) reverses once stopped; less just holds the car. */
+const REVERSE_FROM = 0.3;
 /** Grass multiplies drag, so top speed there is roughly a third. */
 const GRASS_DRAG = 3;
 const COAST_DRAG = 0.6;
 /** Max turning rate (rad/s), reached from this fraction of top speed. */
-const TURN_RATE = 4.4;
+const TURN_RATE = 3.9;
 const TURN_FULL_AT = 0.15;
 /** Full lock is a quarter turn of the wheel either way. */
 export const WHEEL_MAX = (90 * Math.PI) / 180;
@@ -138,12 +143,11 @@ export interface Rect {
 function zoneLayout(s: { w: number; h: number }) {
   const z = zoneHeight(s);
   const r = Math.min(z * 0.38, s.w * 0.21);
-  const pw = s.w * 0.16;
-  const ph = z * 0.68;
+  const pw = s.w * 0.3;
+  const ph = z * 0.82;
   return {
     wheel: { x: s.w * 0.25, y: z * 0.58, r },
-    brake: { x: s.w * 0.57, y: z * 0.22, w: pw, h: ph },
-    gas: { x: s.w * 0.79, y: z * 0.22, w: pw, h: ph },
+    lever: { x: s.w * 0.6, y: z * 0.1, w: pw, h: ph },
   };
 }
 
@@ -165,8 +169,7 @@ export function controlsFor(s: { w: number; h: number }, player: number) {
   const c = toScreen(s, player, l.wheel.x, l.wheel.y);
   return {
     wheel: { x: c.x, y: c.y, r: l.wheel.r },
-    brake: rectToScreen(s, player, l.brake),
-    gas: rectToScreen(s, player, l.gas),
+    lever: rectToScreen(s, player, l.lever),
   };
 }
 
@@ -214,7 +217,7 @@ function newCar(index: number): Car {
   };
 }
 
-const newControls = (): Controls => ({ wheel: 0, wheelHeld: false, gas: 0, brake: false });
+const newControls = (): Controls => ({ wheel: 0, wheelHeld: false, pedal: 0 });
 
 /** Both cars side by side just behind the start line, facing the race direction. */
 function placeOnGrid(s: RaceState) {
@@ -288,21 +291,25 @@ function drive(s: RaceState, car: Car, ctl: Controls, dt: number) {
   const scale = scaleOf(s);
   const top = TOP_SPEED * scale;
   const racing = s.phase === "race" && !car.finished;
-  const throttle = racing && !ctl.brake ? Math.max(0, Math.min(1, ctl.gas)) : 0;
-  const gas = throttle > 0;
-  const brake = racing && ctl.brake;
+  const pedal = racing ? Math.max(-1, Math.min(1, ctl.pedal)) : 0;
+  const throttle = Math.max(0, pedal);
+  const brake = Math.max(0, -pedal);
   const drag = RESPONSE * (car.offTrack ? GRASS_DRAG : 1);
 
   let accel = -drag * car.speed;
   // Speed settles at throttle × top speed.
-  if (gas) accel += RESPONSE * top * throttle;
-  else if (brake) {
+  if (throttle > 0) accel += RESPONSE * top * throttle;
+  else if (brake > 0) {
     if (car.speed > top * 0.03) {
-      accel = -BRAKE * top;
+      accel -= BRAKE * top * brake;
       // Don't brake through zero into reverse within one frame.
       if (car.speed + accel * dt < 0) accel = -car.speed / dt;
-    } else accel += -RESPONSE * REVERSE_TOP * top;
-  } else if (!gas) accel -= COAST_DRAG * car.speed * (car.offTrack ? 2 : 1);
+    } else {
+      // Stopped (or already reversing): pull further down to back up.
+      const rev = Math.max(0, (brake - REVERSE_FROM) / (1 - REVERSE_FROM));
+      accel += -RESPONSE * REVERSE_TOP * top * rev;
+    }
+  } else accel -= COAST_DRAG * car.speed * (car.offTrack ? 2 : 1);
   car.speed += accel * dt;
 
   // Steering: needs some speed to bite; reversing turns the other way.
