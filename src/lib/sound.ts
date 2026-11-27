@@ -136,6 +136,27 @@ class Sfx {
     src.stop(t + dur + 0.05);
   }
 
+  /** Referee's whistle: a high tone warbled by a fast LFO, plus breath. */
+  whistle(dur = 0.35, delay = 0, vol = 0.14) {
+    const ctx = this.ready();
+    if (!ctx) return;
+    const t = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    osc.frequency.setValueAtTime(2750, t);
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 38;
+    const depth = ctx.createGain();
+    depth.gain.value = 140;
+    lfo.connect(depth).connect(osc.frequency);
+    const g = envelope(ctx, t, 0.015, dur, vol);
+    osc.connect(g).connect(this.out!);
+    osc.start(t);
+    lfo.start(t);
+    osc.stop(t + dur + 0.05);
+    lfo.stop(t + dur + 0.05);
+    this.noise({ dur, vol: vol * 0.25, filter: "bandpass", freq: 3000, q: 2, delay });
+  }
+
   /** A struck bell: a few inharmonic partials with a long decay. */
   bell(freq: number, delay = 0, vol = 0.25, dur = 1.4) {
     [

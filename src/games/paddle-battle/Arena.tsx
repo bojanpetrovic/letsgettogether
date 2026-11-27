@@ -134,12 +134,19 @@ function Playfield({ config, paused, onPause, onGameOver }: PlayfieldProps) {
     document.addEventListener("visibilitychange", onHidden);
 
     const frame = (now: number) => {
+      // Schedule the next frame first, so one bad frame can never freeze the game.
+      raf = requestAnimationFrame(frame);
       const dt = Math.min(1 / 30, (now - last) / 1000);
       last = now;
       if (state) {
         if (!pausedRef.current) {
           step(state, dt);
-          playPaddleEvents(state.events);
+          try {
+            playPaddleEvents(state.events);
+          } catch (err) {
+            // Sound is a nice-to-have: never let it stop the game.
+            console.error("Sound failed", err);
+          }
           state.events.length = 0;
         }
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -149,7 +156,6 @@ function Playfield({ config, paused, onPause, onGameOver }: PlayfieldProps) {
           callbacks.current.onGameOver(state.winner);
         }
       }
-      raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
 

@@ -23,4 +23,11 @@ export const GAMES: GameInfo[] = [
     players: "2 players",
     colors: ["#ff4d6d", "#3d9bff", "#3d9bff", "#ff4d6d"],
   },
+  {
+    slug: "football",
+    title: "Finger Football",
+    tagline: "Flick, pass and shoot with your fingers.",
+    players: "2 players",
+    colors: ["#3d9bff", "#176131", "#f8f8f8", "#ff4d6d"],
+  },
 ];
