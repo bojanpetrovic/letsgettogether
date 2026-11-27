@@ -49,6 +49,8 @@ interface Grip {
 /** A quick touch on MOVE that barely moved counts as a tap. */
 const TAP_TIME = 250;
 const TAP_GAP = 330;
+/** After a double tap, how long to wait for a third (duck) before jumping. */
+const THIRD_TAP_WAIT = 220;
 
 function Battle({
   config,
@@ -81,11 +83,19 @@ function Battle({
     let last = performance.now();
     let reported = false;
     const grips = new Map<number, Grip>();
-    // Taps in a row on each player's MOVE stick: 2 = jump, 3 = duck.
+    // Taps in a row on each player's MOVE stick: 2 = jump, 3 = duck. A
+    // double tap only jumps once it's clear no third tap is coming (or the
+    // second touch turns into a hold or a drag), so ducking never hops first.
     const taps = [
-      { count: 0, lastUp: -1e9 },
-      { count: 0, lastUp: -1e9 },
+      { count: 0, lastUp: -1e9, pressAt: 0, jumpAt: null as number | null },
+      { count: 0, lastUp: -1e9, pressAt: 0, jumpAt: null as number | null },
     ];
+    const jumpNow = (player: number) => {
+      const tp = taps[player];
+      tp.jumpAt = null;
+      tp.count = 0;
+      if (state) state.controls[player].jump = true;
+    };
 
     const fit = () => {
       const rect = canvas.getBoundingClientRect();
@@ -141,10 +151,13 @@ function Battle({
       if (stick === "move") {
         const tp = taps[player];
         tp.count = now - tp.lastUp < TAP_GAP ? tp.count + 1 : 1;
-        if (tp.count === 2) state.controls[player].jump = true;
-        else if (tp.count === 3) {
-          state.controls[player].duck = true;
+        if (tp.count === 2) {
+          tp.jumpAt = Infinity; // decided when this touch ends or turns into a hold
+          tp.pressAt = now;
+        } else if (tp.count === 3) {
+          tp.jumpAt = null;
           tp.count = 0;
+          state.controls[player].duck = true;
         }
       }
       grips.set(e.pointerId, { player, stick, view: { ox: x, oy: y, kx: x, ky: y }, t0: now, travel: 0 });
@@ -155,6 +168,8 @@ function Battle({
       const { x, y } = point(e);
       const R = stickRadius(state);
       g.travel = Math.max(g.travel, Math.hypot(x - g.view.ox, y - g.view.oy));
+      // Double tap then drag: a running jump, straight away.
+      if (g.stick === "move" && taps[g.player].jumpAt === Infinity && g.travel > R * 0.35) jumpNow(g.player);
       let dx = x - g.view.ox;
       let dy = y - g.view.oy;
       const d = Math.hypot(dx, dy);
@@ -175,8 +190,15 @@ function Battle({
       if (!g || !state) return;
       if (g.stick === "move") {
         const tp = taps[g.player];
-        const quick = performance.now() - g.t0 < TAP_TIME && g.travel < stickRadius(state) * 0.35;
-        if (quick) tp.lastUp = performance.now();
+        const now = performance.now();
+        const quick = now - g.t0 < TAP_TIME && g.travel < stickRadius(state) * 0.35;
+        if (tp.jumpAt === Infinity) {
+          // Second tap released: give a third tap a moment, then jump.
+          if (quick) {
+            tp.lastUp = now;
+            tp.jumpAt = now + THIRD_TAP_WAIT;
+          } else jumpNow(g.player);
+        } else if (quick) tp.lastUp = now;
         else tp.count = 0;
       }
       // Bombs are thrown when you let go of the aim stick.
@@ -224,6 +246,12 @@ function Battle({
       const dt = Math.min(1 / 30, (now - last) / 1000);
       last = now;
       if (!state) return;
+      for (const player of [0, 1]) {
+        const tp = taps[player];
+        if (tp.jumpAt === null) continue;
+        // No third tap came (or the second touch is being held): jump.
+        if (tp.jumpAt === Infinity ? now - tp.pressAt > TAP_TIME : now >= tp.jumpAt) jumpNow(player);
+      }
       const sticks = sticksFor();
       if (!pausedRef.current) {
         syncControls(state, sticks);
