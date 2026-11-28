@@ -36,6 +36,64 @@ function spline(points: Pt[]): (t: number) => Pt {
 
 const polar = (r: (t: number) => number) => (t: number): Pt => [r(t) * cos(t), r(t) * sin(t)];
 
+/**
+ * Straights joined by rounded corners (radius `r`, same units as the
+ * points): street circuits, hairpins and the like. Parametrised by distance
+ * along the path, so samples come out evenly spaced.
+ */
+function rounded(points: Pt[], r: number): (t: number) => Pt {
+  const n = points.length;
+  const path: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = points[(i - 1 + n) % n];
+    const p1 = points[i];
+    const p2 = points[(i + 1) % n];
+    const l1 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const l2 = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const d1: Pt = [(p1[0] - p0[0]) / l1, (p1[1] - p0[1]) / l1];
+    const d2: Pt = [(p2[0] - p1[0]) / l2, (p2[1] - p1[1]) / l2];
+    const turn = Math.acos(Math.max(-1, Math.min(1, d1[0] * d2[0] + d1[1] * d2[1])));
+    const tl = Math.min(r * Math.tan(turn / 2), l1 * 0.48, l2 * 0.48);
+    const a: Pt = [p1[0] - d1[0] * tl, p1[1] - d1[1] * tl];
+    if (turn < 1e-3) {
+      path.push(p1);
+      continue;
+    }
+    // A true circular arc from where the corner starts to where it ends.
+    const rr = tl / Math.tan(turn / 2);
+    const side = d1[0] * d2[1] - d1[1] * d2[0] > 0 ? 1 : -1;
+    const cx = a[0] - d1[1] * side * rr;
+    const cy = a[1] + d1[0] * side * rr;
+    const a0 = Math.atan2(a[1] - cy, a[0] - cx);
+    for (let k = 0; k <= 16; k++) {
+      const ang = a0 + side * turn * (k / 16);
+      path.push([cx + rr * Math.cos(ang), cy + rr * Math.sin(ang)]);
+    }
+  }
+  const m = path.length;
+  const cum = [0];
+  for (let i = 1; i <= m; i++) {
+    const p = path[i % m];
+    const q = path[i - 1];
+    cum.push(cum[i - 1] + Math.hypot(p[0] - q[0], p[1] - q[1]));
+  }
+  const total = cum[m];
+  return (t) => {
+    const d = (((t / (2 * PI)) % 1) + 1) % 1 * total;
+    let lo = 0;
+    let hi = m;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid] <= d) lo = mid;
+      else hi = mid;
+    }
+    const f = (d - cum[lo]) / (cum[lo + 1] - cum[lo] || 1);
+    const p = path[lo];
+    const q = path[(lo + 1) % m];
+    return [p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f];
+  };
+}
+
 export const TRACKS: TrackDef[] = [
   { id: "oval", name: "Oval", curve: (t) => [cos(t), 0.72 * sin(t)] },
   {
@@ -120,6 +178,113 @@ export const TRACKS: TrackDef[] = [
       [0.1, 0.5],
     ]),
     smooth: 2,
+  },
+  {
+    id: "streets",
+    name: "City Streets",
+    // Right-angle corners round the blocks, with a chicane on the back straight.
+    curve: rounded(
+      [
+        [0.1, 0.1],
+        [0.62, 0.1],
+        [0.62, 0.3],
+        [0.9, 0.3],
+        [0.9, 0.5],
+        [0.74, 0.62],
+        [0.9, 0.76],
+        [0.9, 0.9],
+        [0.38, 0.9],
+        [0.38, 0.66],
+        [0.1, 0.66],
+      ],
+      0.1,
+    ),
+  },
+  {
+    id: "snail",
+    name: "Snail",
+    // A square spiral in, then straight back out over a bridge.
+    curve: rounded(
+      [
+        [0.3, 0.08],
+        [0.92, 0.08],
+        [0.92, 0.92],
+        [0.08, 0.92],
+        [0.08, 0.3],
+        [0.7, 0.3],
+        [0.7, 0.7],
+        [0.3, 0.7],
+      ],
+      0.1,
+    ),
+  },
+  {
+    id: "hairpins",
+    name: "Hairpins",
+    // Back and forth down the hill: three tight hairpins and a fast return.
+    curve: rounded(
+      [
+        [0.08, 0.08],
+        [0.92, 0.08],
+        [0.92, 0.28],
+        [0.3, 0.28],
+        [0.3, 0.48],
+        [0.92, 0.48],
+        [0.92, 0.68],
+        [0.3, 0.68],
+        [0.3, 0.92],
+        [0.08, 0.92],
+      ],
+      0.09,
+    ),
+  },
+  {
+    id: "lightning",
+    name: "Lightning",
+    // A lightning bolt: long diagonal blasts and needle-sharp tips.
+    curve: rounded(
+      [
+        [0.25, 0.05],
+        [0.85, 0.05],
+        [0.6, 0.38],
+        [0.9, 0.38],
+        [0.42, 0.95],
+        [0.5, 0.58],
+        [0.1, 0.58],
+      ],
+      0.09,
+    ),
+  },
+  {
+    id: "grandprix",
+    name: "Grand Prix",
+    // A bit of everything: a long straight, a hairpin, esses, a fast sweeper.
+    curve: spline([
+      [0.1, 0.15],
+      [0.5, 0.1],
+      [0.85, 0.12],
+      [0.92, 0.25],
+      [0.78, 0.32],
+      [0.55, 0.3],
+      [0.48, 0.42],
+      [0.65, 0.5],
+      [0.88, 0.55],
+      [0.9, 0.78],
+      [0.75, 0.9],
+      [0.5, 0.82],
+      [0.3, 0.9],
+      [0.1, 0.8],
+      [0.2, 0.62],
+      [0.08, 0.45],
+    ]),
+    smooth: 1,
+  },
+  {
+    id: "loop",
+    name: "Loop-the-Loop",
+    // The road curls back inside itself and crosses over on a bridge.
+    curve: polar((t) => 0.45 + 0.85 * cos(t)),
+    smooth: 1,
   },
 ];
 
