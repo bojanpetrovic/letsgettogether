@@ -24,8 +24,11 @@ export interface GameControls {
 interface Props {
   onChangeSetup: () => void;
   onQuit: () => void;
-  /** Where the pause button sits, so it stays clear of each game's controls. */
-  pauseButton?: "top-left" | "middle-left" | "top-center";
+  /**
+   * Where the pause button sits, so it stays clear of each game's controls.
+   * "none": the game draws its own (calling `pause`).
+   */
+  pauseButton?: "top-left" | "middle-left" | "top-center" | "none";
   /** Renders the game itself. It is remounted on every restart. */
   children: (controls: GameControls) => ReactNode;
 }
@@ -73,7 +76,7 @@ export function GameShell({
           })}
         </Fragment>
 
-        {winner === null && !paused && (
+        {winner === null && !paused && pauseButton !== "none" && (
           <button
             type="button"
             aria-label="Pause"
@@ -83,7 +86,7 @@ export function GameShell({
                 "top-left": "left-2 top-2",
                 "middle-left": "left-2 top-1/2 -translate-y-1/2",
                 "top-center": "left-1/2 top-2 -translate-x-1/2",
-              }[pauseButton]
+              }[pauseButton as Exclude<typeof pauseButton, "none">]
             }`}
           >
             <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">

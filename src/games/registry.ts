@@ -58,4 +58,11 @@ export const GAMES: GameInfo[] = [
     players: "2 players",
     colors: ["#ff4d6d", "#2f9a55", "#c9c9d2", "#3d9bff"],
   },
+  {
+    slug: "bomb-squad",
+    title: "Bomb Squad",
+    tagline: "Solve sums together, toss the answers round. Beat the clock!",
+    players: "2–4 players, together",
+    colors: ["#ff4d6d", "#c62828", "#ffd23d", "#3d9bff"],
+  },
 ];
