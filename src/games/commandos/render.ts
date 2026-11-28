@@ -1942,6 +1942,41 @@ const GUN: Record<WeaponId, { len: number; wid: number; color: string }> = {
   grenade: { len: 0.08, wid: 0.12, color: "#3c4a24" },
 };
 
+/** Walking state per soldier (render-only): how much they're striding, and which way. */
+const gaits = new WeakMap<Soldier, { stride: number; x: number; y: number; amp: number; turn: number; at: number }>();
+
+/**
+ * How far the legs swing (0 standing still → 1 walking) and the leg
+ * direction relative to where the soldier faces. Walking backwards uses the
+ * same stride as forwards; sideways steps turn the legs up to 60°.
+ */
+function gaitOf(p: Soldier, now: number) {
+  let g = gaits.get(p);
+  if (!g) {
+    g = { stride: p.stride, x: p.x, y: p.y, amp: 0, turn: 0, at: now };
+    gaits.set(p, g);
+  }
+  const dt = Math.min(0.1, Math.max(0, (now - g.at) / 1000));
+  g.at = now;
+  const dx = p.x - g.x;
+  const dy = p.y - g.y;
+  const moving = p.stride !== g.stride && Math.hypot(dx, dy) < 1;
+  if (moving) {
+    let rel = Math.atan2(dy, dx) - p.facing;
+    while (rel > Math.PI) rel -= Math.PI * 2;
+    while (rel < -Math.PI) rel += Math.PI * 2;
+    if (rel > Math.PI / 2) rel -= Math.PI;
+    if (rel < -Math.PI / 2) rel += Math.PI;
+    rel = Math.max(-Math.PI / 3, Math.min(Math.PI / 3, rel));
+    g.turn += (rel - g.turn) * Math.min(1, dt * 14);
+  }
+  g.stride = p.stride;
+  g.x = p.x;
+  g.y = p.y;
+  g.amp += ((moving ? 1 : 0) - g.amp) * Math.min(1, dt * 12);
+  return g;
+}
+
 function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, now: number) {
   if (p.out && p.down <= 0) return;
   const R = RADIUS;
@@ -2008,15 +2043,36 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
   ctx.fill();
 
   ctx.rotate(p.facing);
-  // Feet, stepping
-  const step = Math.sin(p.stride * Math.PI);
-  ctx.fillStyle = "#2a2a22";
+  // Legs: while walking they stride out in front of and behind the body,
+  // along the way the soldier is moving (they can walk sideways while aiming).
+  const gait = gaitOf(p, now);
+  const swing = Math.sin(p.stride * Math.PI) * gait.amp;
+  ctx.save();
+  ctx.rotate(gait.turn);
+  ctx.lineCap = "round";
   for (const side of [-1, 1]) {
+    const fx = swing * side * R * 1.1;
+    const fy = side * R * 0.42;
+    // Trouser leg (team colour, so it shows on any ground) from the hip, then the boot.
+    ctx.strokeStyle = shade(p.color, -0.45);
+    ctx.lineWidth = R * 0.38;
     ctx.beginPath();
-    ctx.ellipse(step * side * 0.12, side * R * 0.45, R * 0.32, R * 0.2, 0, 0, Math.PI * 2);
+    ctx.moveTo(0, fy);
+    ctx.lineTo(fx * 0.8, fy);
+    ctx.stroke();
+    ctx.fillStyle = "#2a2018";
+    ctx.strokeStyle = "rgba(255,240,210,0.45)";
+    ctx.lineWidth = 0.025;
+    ctx.beginPath();
+    ctx.ellipse(fx + Math.sign(fx || 1) * R * 0.08, fy, R * 0.32, R * 0.2, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
   }
-  // Body: shoulders in team colour with a backpack
+  ctx.lineCap = "butt";
+  ctx.restore();
+  // Body: shoulders in team colour with a backpack, swaying with each step.
+  ctx.save();
+  ctx.rotate(-swing * 0.14);
   ctx.fillStyle = shade(p.color, -0.15);
   ctx.strokeStyle = "rgba(0,0,0,0.6)";
   ctx.lineWidth = 0.04;
@@ -2028,6 +2084,7 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
   ctx.beginPath();
   ctx.roundRect(-R * 0.85, -R * 0.45, R * 0.4, R * 0.9, R * 0.12);
   ctx.fill();
+  ctx.restore();
   // Gun
   const gun = GUN[p.weapon];
   ctx.fillStyle = gun.color;

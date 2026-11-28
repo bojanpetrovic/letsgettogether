@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { FullscreenTip } from "@/components/FullscreenTip";
+import { RefreshButton } from "@/components/RefreshButton";
 import { GAMES } from "@/games/registry";
 
 export default function Home() {
@@ -12,9 +13,14 @@ export default function Home() {
       }}
     >
       <header>
-        <h1 className="text-4xl font-extrabold leading-tight tracking-tight">
-          Let&apos;s Get Together
-        </h1>
+        <div className="flex items-start justify-between gap-3">
+          <h1 className="text-4xl font-extrabold leading-tight tracking-tight">
+            Let&apos;s Get Together
+          </h1>
+          <div className="pt-1.5">
+            <RefreshButton />
+          </div>
+        </div>
         <p className="mt-2 text-white/60">
           Party games for one phone and lots of fingers.
         </p>
