@@ -51,4 +51,11 @@ export const GAMES: GameInfo[] = [
     players: "2 players",
     colors: ["#ff4d6d", "#1a7a4a", "#f6c519", "#3d9bff"],
   },
+  {
+    slug: "foosball",
+    title: "Foosball",
+    tagline: "Two thumbs, eight rods. Slide, flick, score.",
+    players: "2 players",
+    colors: ["#ff4d6d", "#2f9a55", "#c9c9d2", "#3d9bff"],
+  },
 ];
