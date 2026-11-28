@@ -17,7 +17,7 @@ import {
   type Soldier,
   type WeaponId,
 } from "./engine";
-import { COLS, ROWS, type Tile } from "./maps";
+import { COLS, ROWS, type Theme, type Tile } from "./maps";
 import { PALETTES, type Palette } from "./themes";
 
 const BG = "#12121a";
@@ -84,7 +84,10 @@ export function drawBattle(
   }
   ctx.translate(v.ox, v.oy);
   ctx.scale(v.tile, v.tile);
+  updatePrints(s);
   drawField(ctx, s, now);
+  drawFrame(ctx, s);
+  for (const p of s.soldiers) drawScope(ctx, s, p, now);
   ctx.restore();
 
   drawZone(ctx, s, 0, sticks[0]);
@@ -108,6 +111,7 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
   }
   drawTerrain(ctx, s, pal);
   drawWaterAll(ctx, s, pal, now);
+  drawPrints(ctx, s);
   for (const m of s.scorch) {
     const g = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r);
     g.addColorStop(0, "rgba(20,16,12,0.55)");
@@ -165,7 +169,10 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
     ctx.fillRect(q.x - q.size / 2, q.y - q.size / 2, q.size, q.size);
   }
   ctx.globalAlpha = 1;
+  drawClouds(ctx, s, now);
   if (s.night) drawNight(ctx, s, now);
+  if (s.night && s.theme === "city") drawNeon(ctx, s, now);
+  drawWeather(ctx, s, now);
   drawTexts(ctx, s);
 }
 
@@ -207,6 +214,122 @@ function drawGroundDetail(ctx: CanvasRenderingContext2D, s: BattleState, pal: Pa
         ctx.moveTo(x + 0.05, yy);
         ctx.quadraticCurveTo(x + 0.5, yy - 0.08, x + 0.95, yy);
         ctx.stroke();
+      }
+      break;
+    case "swamp":
+      // Mud puddles and reeds sprouting out of the bog
+      if (h % 4 === 0) {
+        ctx.fillStyle = "rgba(35,28,12,0.4)";
+        ctx.beginPath();
+        ctx.ellipse(x + 0.3 + (h % 5) * 0.08, y + 0.55, 0.28, 0.15, (h % 3) * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(180,200,140,0.15)";
+        ctx.beginPath();
+        ctx.ellipse(x + 0.25 + (h % 5) * 0.08, y + 0.5, 0.1, 0.04, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (h % 3 === 1) {
+        ctx.strokeStyle = "rgba(130,150,70,0.75)";
+        ctx.lineWidth = 0.025;
+        const bx = x + 0.2 + (h % 6) * 0.11;
+        const by = y + 0.35 + (h % 4) * 0.12;
+        for (let k = -1; k <= 1; k++) line(ctx, bx, by, bx + k * 0.07, by - 0.2 + Math.abs(k) * 0.05);
+      }
+      break;
+    case "volcano":
+      // Ash, cinders and cracks, a few still glowing
+      if (h % 2 === 0) {
+        ctx.fillRect(x + (h % 7) * 0.13, y + (h % 5) * 0.18, 0.06, 0.06);
+        ctx.fillRect(x + ((h >> 3) % 7) * 0.13, y + ((h >> 2) % 5) * 0.18, 0.04, 0.04);
+      }
+      if (h % 3 === 0) {
+        const glow = h % 9 === 0;
+        ctx.strokeStyle = glow ? "rgba(255,110,30,0.6)" : "rgba(0,0,0,0.45)";
+        ctx.lineWidth = glow ? 0.035 : 0.03;
+        ctx.beginPath();
+        ctx.moveTo(x + 0.1, y + 0.2 + (h % 4) * 0.1);
+        ctx.lineTo(x + 0.4, y + 0.5);
+        ctx.lineTo(x + 0.55, y + 0.4);
+        ctx.lineTo(x + 0.9, y + 0.75);
+        ctx.stroke();
+      }
+      break;
+    case "autumn": {
+      // Fallen leaves in reds, oranges and golds, and the odd toadstool
+      const leaf = ["#c2481f", "#e0902c", "#d9b23a", "#9a3a1a"];
+      for (let k = 0; k < 3; k++) {
+        const q = hash(x * 11 + k, y * 13 - k);
+        if (q % 3 === 0) continue;
+        ctx.save();
+        ctx.translate(x + (q % 10) * 0.1, y + ((q >> 4) % 10) * 0.1);
+        ctx.rotate((q % 628) / 100);
+        ctx.fillStyle = leaf[q % leaf.length];
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 0.08, 0.04, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      if (h % 23 === 0) {
+        ctx.fillStyle = "#f1e6d2";
+        ctx.fillRect(x + 0.47, y + 0.5, 0.06, 0.1);
+        ctx.fillStyle = "#d33a2c";
+        ctx.beginPath();
+        ctx.arc(x + 0.5, y + 0.5, 0.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(x + 0.45, y + 0.46, 0.03, 0.03);
+        ctx.fillRect(x + 0.53, y + 0.52, 0.03, 0.03);
+      }
+      break;
+    }
+    case "ruins":
+      // Old flagstones, cracked and mossy
+      ctx.strokeStyle = "rgba(0,0,0,0.14)";
+      ctx.lineWidth = 0.025;
+      ctx.strokeRect(x + 0.02, y + 0.02, 0.96, 0.46);
+      ctx.strokeRect(x + 0.02 + (y % 2) * 0.3, y + 0.5, 0.66, 0.48);
+      if (h % 5 === 0) {
+        ctx.fillStyle = "rgba(70,115,40,0.38)";
+        ctx.beginPath();
+        ctx.ellipse(x + 0.3 + (h % 4) * 0.12, y + 0.5, 0.2, 0.1, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (h % 7 === 0) {
+        ctx.strokeStyle = "rgba(0,0,0,0.3)";
+        ctx.beginPath();
+        ctx.moveTo(x + 0.6, y + 0.1);
+        ctx.lineTo(x + 0.5, y + 0.3);
+        ctx.lineTo(x + 0.62, y + 0.45);
+        ctx.stroke();
+      }
+      break;
+    case "beach":
+      // Shells, the odd starfish, faint ripples
+      ctx.strokeStyle = pal.speck;
+      ctx.lineWidth = 0.025;
+      ctx.beginPath();
+      ctx.moveTo(x + 0.1, y + 0.55);
+      ctx.quadraticCurveTo(x + 0.5, y + 0.48, x + 0.9, y + 0.55);
+      ctx.stroke();
+      if (h % 6 === 0) {
+        const sx = x + 0.25 + (h % 5) * 0.1;
+        const sy = y + 0.3 + (h % 3) * 0.15;
+        ctx.fillStyle = "#f7ead6";
+        ctx.beginPath();
+        ctx.arc(sx, sy, 0.06, Math.PI, 0);
+        ctx.lineTo(sx, sy + 0.05);
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (h % 19 === 0) {
+        ctx.fillStyle = "#e06d3a";
+        ctx.beginPath();
+        for (let k = 0; k < 10; k++) {
+          const a = (k / 10) * Math.PI * 2;
+          const r = k % 2 ? 0.04 : 0.1;
+          ctx.lineTo(x + 0.6 + Math.cos(a) * r, y + 0.6 + Math.sin(a) * r);
+        }
+        ctx.fill();
       }
       break;
     default:
@@ -410,6 +533,7 @@ function line(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number,
 function drawWaterAll(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, now: number) {
   const wet = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && tile(s, x, y) === "~";
   if (!s.tiles.includes("~")) return;
+  if (s.theme === "volcano") return drawLava(ctx, s, pal, now, wet);
   const ice = s.theme === "snow";
   regionPath(ctx, wet, 0.45);
   ctx.fillStyle = ice ? "rgba(255,255,255,0.6)" : "rgba(0,0,0,0.2)";
@@ -440,6 +564,44 @@ function drawWaterAll(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palett
       }
     }
   } else {
+    if (s.theme === "beach") {
+      // Deeper water further from the shore.
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (!wet(x, y)) continue;
+          const deep = [-1, 0, 1].every((dy) => [-1, 0, 1].every((dx) => wet(x + dx, y + dy) || x + dx < 0 || y + dy < 0 || x + dx >= COLS || y + dy >= ROWS));
+          if (deep) {
+            ctx.fillStyle = "rgba(10,50,110,0.35)";
+            ctx.fillRect(x, y, 1.01, 1.01);
+          }
+        }
+      }
+    }
+    if (s.theme === "swamp") {
+      // Lily pads bobbing on the murk
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          if (!wet(x, y)) continue;
+          const h = hash(x * 5, y * 9);
+          if (h % 2) continue;
+          const bob = Math.sin(now / 1300 + h) * 0.03;
+          const lx = x + 0.3 + (h % 5) * 0.1;
+          const ly = y + 0.3 + ((h >> 3) % 5) * 0.1 + bob;
+          ctx.fillStyle = h % 4 === 0 ? "#6f9a3a" : "#5a8530";
+          ctx.beginPath();
+          ctx.moveTo(lx, ly);
+          ctx.arc(lx, ly, 0.17, 0.4 + (h % 6), 0.4 + (h % 6) + Math.PI * 1.75);
+          ctx.closePath();
+          ctx.fill();
+          if (h % 8 === 0) {
+            ctx.fillStyle = "#f3c6dc";
+            ctx.beginPath();
+            ctx.arc(lx + 0.05, ly - 0.04, 0.06, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    }
     ctx.strokeStyle = pal.waterLine;
     ctx.lineWidth = 0.04;
     for (let y = 0; y < ROWS; y++) {
@@ -457,12 +619,125 @@ function drawWaterAll(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palett
     }
   }
   ctx.restore();
+  if (s.theme === "beach") {
+    // Surf: foam lapping along the shoreline
+    const lap = 0.5 + 0.5 * Math.sin(now / 650);
+    shoreEdges(wet, (x0, y0, x1, y1, nx, ny) => {
+      ctx.strokeStyle = `rgba(255,255,255,${0.55 + 0.3 * lap})`;
+      ctx.lineWidth = 0.1 + 0.06 * lap;
+      ctx.lineCap = "round";
+      const o = 0.04 + 0.1 * lap;
+      line(ctx, x0 + nx * o, y0 + ny * o, x1 + nx * o, y1 + ny * o);
+      ctx.strokeStyle = "rgba(120,90,50,0.18)"; // wet sand
+      ctx.lineWidth = 0.16;
+      line(ctx, x0 - nx * 0.12, y0 - ny * 0.12, x1 - nx * 0.12, y1 - ny * 0.12);
+    });
+  }
+}
+
+/**
+ * Call `edge` for every side of a region's tiles that faces dry land, with
+ * the edge's ends and its outward normal (into the region).
+ */
+function shoreEdges(
+  inside: (x: number, y: number) => boolean,
+  edge: (x0: number, y0: number, x1: number, y1: number, nx: number, ny: number) => void,
+) {
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (!inside(x, y)) continue;
+      const land = (dx: number, dy: number) => {
+        const nx = x + dx;
+        const ny = y + dy;
+        return nx >= 0 && ny >= 0 && nx < COLS && ny < ROWS && !inside(nx, ny);
+      };
+      if (land(0, -1)) edge(x + 0.15, y, x + 0.85, y, 0, 1);
+      if (land(0, 1)) edge(x + 0.15, y + 1, x + 0.85, y + 1, 0, -1);
+      if (land(-1, 0)) edge(x, y + 0.15, x, y + 0.85, 1, 0);
+      if (land(1, 0)) edge(x + 1, y + 0.15, x + 1, y + 0.85, -1, 0);
+    }
+  }
+}
+
+/** Lava: glowing, crusted, bubbling. */
+function drawLava(
+  ctx: CanvasRenderingContext2D,
+  s: BattleState,
+  pal: Palette,
+  now: number,
+  hot: (x: number, y: number) => boolean,
+) {
+  // Heat glow spilling onto the rock around it.
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (!hot(x, y)) continue;
+      const g = ctx.createRadialGradient(x + 0.5, y + 0.5, 0.2, x + 0.5, y + 0.5, 1.3);
+      g.addColorStop(0, "rgba(255,90,20,0.22)");
+      g.addColorStop(1, "rgba(255,90,20,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(x - 1, y - 1, 3, 3);
+    }
+  }
+  ctx.restore();
+  regionPath(ctx, hot, 0.45);
+  const pulse = 0.5 + 0.5 * Math.sin(now / 500);
+  ctx.fillStyle = pal.water;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (!hot(x, y)) continue;
+      const h = hash(x, y);
+      // Bright core
+      const g = ctx.createRadialGradient(x + 0.5, y + 0.5, 0, x + 0.5, y + 0.5, 0.7);
+      g.addColorStop(0, `rgba(255,230,120,${0.5 + 0.3 * pulse})`);
+      g.addColorStop(1, "rgba(255,230,120,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(x, y, 1, 1);
+      // Dark crust plates: irregular, drifting slowly
+      for (let k = 0; k < 2; k++) {
+        const q = hash(h + k * 7, k);
+        const drift = Math.sin(now / 3000 + q) * 0.08;
+        const px = x + 0.3 + (q % 5) * 0.1 + drift;
+        const py = y + 0.3 + ((q >> 3) % 5) * 0.1 - drift;
+        const r = 0.1 + (q % 4) * 0.03;
+        ctx.fillStyle = "rgba(80,22,8,0.55)";
+        ctx.beginPath();
+        for (let v = 0; v < 6; v++) {
+          const a = (v / 6) * Math.PI * 2 + q;
+          const rr = r * (0.6 + ((hash(q, v) % 10) / 10) * 0.6);
+          ctx.lineTo(px + Math.cos(a) * rr, py + Math.sin(a) * rr);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      // A bubble swelling and popping
+      const b = (now / 1400 + (h % 17) / 17) % 1;
+      ctx.strokeStyle = `rgba(255,240,170,${1 - b})`;
+      ctx.lineWidth = 0.03;
+      ctx.beginPath();
+      ctx.arc(x + 0.3 + (h % 5) * 0.1, y + 0.3 + ((h >> 3) % 5) * 0.1, 0.03 + b * 0.12, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  // Cooled, glowing rim
+  shoreEdges(hot, (x0, y0, x1, y1) => {
+    ctx.strokeStyle = `rgba(255,190,80,${0.6 + 0.3 * pulse})`;
+    ctx.lineWidth = 0.06;
+    ctx.lineCap = "round";
+    line(ctx, x0, y0, x1, y1);
+  });
 }
 
 function drawRock(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x: number, y: number) {
   const cx = x + 0.5;
   const cy = y + 0.5;
   const h = hash(x, y);
+  if (s.theme === "ruins") return drawColumn(ctx, pal, cx, cy, h);
   ctx.fillStyle = "rgba(0,0,0,0.3)";
   ctx.beginPath();
   ctx.ellipse(cx + 0.08, cy + 0.12, 0.42, 0.36, 0, 0, Math.PI * 2);
@@ -494,6 +769,59 @@ function drawRock(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x
     ctx.fillStyle = "#f6f9fc";
     ctx.beginPath();
     ctx.ellipse(cx - 0.05, cy - 0.12, 0.26, 0.17, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (s.theme === "volcano") {
+    // Molten veins in the basalt
+    ctx.strokeStyle = "rgba(255,120,40,0.75)";
+    ctx.lineWidth = 0.03;
+    ctx.beginPath();
+    ctx.moveTo(cx - 0.25, cy + 0.05);
+    ctx.lineTo(cx - 0.05, cy - 0.02);
+    ctx.lineTo(cx + 0.08, cy + 0.15);
+    ctx.lineTo(cx + 0.25, cy + 0.1);
+    ctx.stroke();
+  } else if (s.theme === "swamp" || s.theme === "jungle") {
+    ctx.fillStyle = "rgba(90,130,50,0.55)"; // moss
+    ctx.beginPath();
+    ctx.ellipse(cx - 0.08, cy - 0.12, 0.2, 0.12, -0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** Ruins: a broken stone column, seen from above. */
+function drawColumn(ctx: CanvasRenderingContext2D, pal: Palette, cx: number, cy: number, h: number) {
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.beginPath();
+  ctx.arc(cx + 0.1, cy + 0.14, 0.4, 0, Math.PI * 2);
+  ctx.fill();
+  // Square plinth, then the round drum on top
+  ctx.fillStyle = pal.rock[1];
+  ctx.fillRect(cx - 0.42, cy - 0.42, 0.84, 0.84);
+  const g = ctx.createRadialGradient(cx - 0.1, cy - 0.12, 0.05, cx, cy, 0.36);
+  g.addColorStop(0, "#e2dabc");
+  g.addColorStop(1, pal.rock[0]);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 0.34, 0, Math.PI * 2);
+  ctx.fill();
+  // Fluting
+  ctx.strokeStyle = "rgba(0,0,0,0.18)";
+  ctx.lineWidth = 0.02;
+  for (let k = 0; k < 12; k++) {
+    const a = (k / 12) * Math.PI * 2;
+    line(ctx, cx + Math.cos(a) * 0.2, cy + Math.sin(a) * 0.2, cx + Math.cos(a) * 0.33, cy + Math.sin(a) * 0.33);
+  }
+  // Broken top: a jagged break, and sometimes moss
+  ctx.strokeStyle = "rgba(0,0,0,0.35)";
+  ctx.beginPath();
+  ctx.moveTo(cx - 0.15, cy - 0.1);
+  ctx.lineTo(cx - 0.02, cy + 0.04);
+  ctx.lineTo(cx + 0.12, cy - 0.06);
+  ctx.stroke();
+  if (h % 2 === 0) {
+    ctx.fillStyle = "rgba(80,130,50,0.6)";
+    ctx.beginPath();
+    ctx.ellipse(cx + 0.12, cy + 0.18, 0.13, 0.08, 0.4, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -541,7 +869,56 @@ function drawCanopy(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette,
         ctx.fill();
       }
     }
-  } else if (s.theme === "desert") {
+  } else if (s.theme === "volcano") {
+    // Dead, charred tree: bare branches with embers smouldering at the tips
+    ctx.strokeStyle = "#1c1614";
+    ctx.lineCap = "round";
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + (hash(x, y) % 10) * 0.1;
+      const ex = cx + Math.cos(a) * 0.7;
+      const ey = cy + Math.sin(a) * 0.7;
+      ctx.lineWidth = 0.08;
+      line(ctx, cx, cy, ex, ey);
+      ctx.lineWidth = 0.04;
+      line(ctx, cx + Math.cos(a) * 0.4, cy + Math.sin(a) * 0.4, cx + Math.cos(a + 0.5) * 0.65, cy + Math.sin(a + 0.5) * 0.65);
+      const glow = 0.5 + 0.5 * Math.sin(now / 300 + k * 2 + x);
+      ctx.fillStyle = `rgba(255,${120 + 80 * glow},40,${0.4 + 0.5 * glow})`;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 0.05, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#2a201c";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 0.14, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (s.theme === "swamp") {
+    // Cypress: dark crown dripping with Spanish moss
+    const blobs = [
+      [0, 0, 0.48],
+      [-0.32, -0.18, 0.34],
+      [0.33, -0.2, 0.33],
+      [-0.28, 0.28, 0.33],
+      [0.3, 0.26, 0.35],
+    ];
+    blobs.forEach(([bx, by, r], k) => {
+      ctx.fillStyle = k % 2 ? pal.tree[1] : pal.tree[0];
+      ctx.beginPath();
+      ctx.arc(cx + bx + sway, cy + by, r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.strokeStyle = "rgba(170,180,150,0.75)";
+    ctx.lineWidth = 0.035;
+    ctx.lineCap = "round";
+    for (let k = 0; k < 9; k++) {
+      const a = (k / 9) * Math.PI * 2 + 0.3;
+      const sx = cx + Math.cos(a) * 0.45 + sway;
+      const sy = cy + Math.sin(a) * 0.45;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(sx + 0.05 + sway * 2, sy + 0.12, sx - 0.02, sy + 0.25 + (k % 3) * 0.05);
+      ctx.stroke();
+    }
+  } else if (s.theme === "desert" || s.theme === "beach") {
     // Palm: fronds radiating out
     ctx.strokeStyle = pal.tree[0];
     ctx.lineCap = "round";
@@ -564,7 +941,7 @@ function drawCanopy(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette,
     ctx.arc(cx, cy, 0.12, 0, Math.PI * 2);
     ctx.fill();
   } else {
-    // Leafy crown: a cluster of blobs
+    // Leafy crown: a cluster of blobs (autumn mixes in gold)
     const blobs = [
       [0, 0, 0.5],
       [-0.35, -0.2, 0.38],
@@ -572,8 +949,9 @@ function drawCanopy(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette,
       [-0.3, 0.3, 0.36],
       [0.32, 0.28, 0.38],
     ];
+    const autumnGold = s.theme === "autumn" && hash(x, y) % 3 === 0;
     blobs.forEach(([bx, by, r], k) => {
-      ctx.fillStyle = k % 2 ? pal.tree[1] : pal.tree[0];
+      ctx.fillStyle = autumnGold && k % 2 === 0 ? "#d9a83a" : k % 2 ? pal.tree[1] : pal.tree[0];
       ctx.beginPath();
       ctx.arc(cx + bx + sway, cy + by, r, 0, Math.PI * 2);
       ctx.fill();
@@ -649,6 +1027,12 @@ function drawNight(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
   for (const b of s.blasts) light(b.x, b.y, b.r * 2.6 * (1 - b.age / 0.6) + 0.5, 1);
   for (const b of s.bullets) light(b.x, b.y, b.weapon === "rocket" ? 1.6 : 0.5, 0.8);
   for (const k of s.pickups) light(k.x, k.y, 0.7, 0.5);
+  if (s.theme === "city") {
+    for (const n of neonSigns(s)) light((n.x0 + n.x1) / 2 + n.nx * 0.5, (n.y0 + n.y1) / 2 + n.ny * 0.5, 1.7, 0.7);
+  }
+  if (s.theme === "volcano") {
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (tile(s, x, y) === "~") light(x + 0.5, y + 0.5, 1.6, 0.9);
+  }
   ctx.drawImage(darkness, 0, 0, COLS, ROWS);
   // Warm glow round the lamps
   ctx.save();
@@ -669,6 +1053,477 @@ function drawNight(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
 }
 
 const tile = (s: BattleState, x: number, y: number): Tile => s.tiles[y * COLS + x];
+
+/* ------------------------------------------------------------------ */
+/* Atmosphere: weather, wildlife, cloud shadows, footprints, neon      */
+/* ------------------------------------------------------------------ */
+
+/** A stable pseudo-random 0–1 for ambient thing `i`, property `k`. */
+const frac = (i: number, k: number) => (hash(i * 13 + 5, k * 7 + 3) % 1000) / 1000;
+const wrap = (v: number, m: number) => ((v % m) + m) % m;
+
+function glowDot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, rgb: string, a: number) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(${rgb},${a})`);
+  g.addColorStop(1, `rgba(${rgb},0)`);
+  ctx.fillStyle = g;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+}
+
+/** Things in the air over each kind of battlefield. */
+function drawWeather(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
+  const t = now / 1000;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, COLS, ROWS);
+  ctx.clip();
+  switch (s.theme) {
+    case "snow":
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      for (let i = 0; i < 70; i++) {
+        const x = wrap(frac(i, 1) * COLS + t * 0.35 + Math.sin(t * 0.9 + i) * 0.25, COLS);
+        const y = wrap(frac(i, 2) * ROWS + t * (0.7 + frac(i, 3) * 0.6), ROWS);
+        ctx.beginPath();
+        ctx.arc(x, y, 0.025 + frac(i, 4) * 0.035, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    case "autumn":
+    case "jungle": {
+      const colors = s.theme === "autumn" ? ["#c2481f", "#e0902c", "#d9b23a", "#a8361a"] : ["#4a9a45", "#3a8a36", "#6fae4a"];
+      const n = s.theme === "autumn" ? 16 : 8;
+      for (let i = 0; i < n; i++) {
+        const x = wrap(frac(i, 1) * COLS + t * 0.5 + Math.sin(t * 1.3 + i) * 0.4, COLS);
+        const y = wrap(frac(i, 2) * ROWS + t * (0.45 + frac(i, 3) * 0.3), ROWS);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(t * (1.5 + frac(i, 5) * 2) + i);
+        ctx.scale(1, 0.5 + 0.5 * Math.abs(Math.sin(t * 3 + i)));
+        ctx.fillStyle = colors[i % colors.length];
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 0.1, 0.05, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      break;
+    }
+    case "desert":
+    case "beach":
+      ctx.strokeStyle = "rgba(255,240,205,0.28)";
+      ctx.lineWidth = 0.02;
+      for (let i = 0; i < 22; i++) {
+        const x = wrap(frac(i, 1) * (COLS + 2) + t * (3 + frac(i, 2) * 2), COLS + 2) - 1;
+        const y = frac(i, 3) * ROWS + Math.sin(t + i) * 0.2;
+        line(ctx, x, y, x - 0.5, y + 0.03);
+      }
+      if (s.theme === "beach") {
+        // Gulls wheeling over the shore
+        for (let i = 0; i < 3; i++) {
+          const a = t * (0.25 + i * 0.05) + i * 2;
+          const gx = COLS * 0.5 + Math.cos(a) * (3 + i);
+          const gy = ROWS * 0.5 + Math.sin(a * 1.3) * (5 + i);
+          const flap = Math.sin(t * 9 + i) * 0.08;
+          const head = a + Math.PI / 2;
+          for (const [ox, oy, col] of [
+            [0.7, 1.1, "rgba(0,0,0,0.18)"],
+            [0, 0, "#ffffff"],
+          ] as const) {
+            ctx.save();
+            ctx.translate(gx + ox, gy + oy);
+            ctx.rotate(head);
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 0.05;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(-0.22, flap);
+            ctx.quadraticCurveTo(-0.1, -0.08, 0, 0);
+            ctx.quadraticCurveTo(0.1, -0.08, 0.22, flap);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+      break;
+    case "volcano":
+      for (let i = 0; i < 40; i++) {
+        const x = wrap(frac(i, 1) * COLS + Math.sin(t * 2 + i) * 0.3, COLS);
+        const y = wrap(frac(i, 2) * ROWS - t * (0.6 + frac(i, 3) * 0.8), ROWS);
+        const f = 0.5 + 0.5 * Math.sin(t * 9 + i * 3);
+        ctx.fillStyle = `rgba(255,${120 + 100 * f},40,${0.5 + 0.5 * f})`;
+        ctx.fillRect(x, y, 0.045, 0.045);
+      }
+      ctx.fillStyle = "rgba(160,150,145,0.5)";
+      for (let i = 0; i < 25; i++) {
+        const x = wrap(frac(i, 6) * COLS + t * 0.2 + Math.sin(t + i) * 0.4, COLS);
+        const y = wrap(frac(i, 7) * ROWS + t * 0.35, ROWS);
+        ctx.fillRect(x, y, 0.05, 0.05);
+      }
+      break;
+    case "swamp":
+      // Fog banks drifting through, fireflies over the water
+      for (let i = 0; i < 6; i++) {
+        const x = wrap(frac(i, 1) * (COLS + 6) + t * 0.15, COLS + 6) - 3;
+        const y = frac(i, 2) * ROWS + Math.sin(t * 0.2 + i) * 0.6;
+        glowDot(ctx, x, y, 2 + frac(i, 3) * 1.5, "225,232,215", 0.18);
+      }
+      fireflies(ctx, t, 14);
+      break;
+    case "grass":
+    case "ruins":
+      if (s.night) fireflies(ctx, t, 16);
+      else butterflies(ctx, t, s.theme === "ruins" ? 5 : 4);
+      break;
+    case "city":
+      if (s.night) {
+        // Rain, and the splashes it makes
+        ctx.strokeStyle = "rgba(170,200,255,0.35)";
+        ctx.lineWidth = 0.02;
+        for (let i = 0; i < 100; i++) {
+          const x = wrap(frac(i, 1) * (COLS + 3) + t * 2.5, COLS + 3) - 1.5;
+          const y = wrap(frac(i, 2) * ROWS + t * (14 + frac(i, 3) * 4), ROWS + 1);
+          line(ctx, x, y, x - 0.12, y - 0.6);
+        }
+        ctx.lineWidth = 0.02;
+        for (let i = 0; i < 16; i++) {
+          const ph = t * 1.6 + frac(i, 4);
+          const cycle = Math.floor(ph);
+          const k = ph - cycle;
+          const x = frac(i + cycle * 31, 5) * COLS;
+          const y = frac(i + cycle * 31, 6) * ROWS;
+          ctx.strokeStyle = `rgba(190,215,255,${(1 - k) * 0.5})`;
+          ctx.beginPath();
+          ctx.ellipse(x, y, 0.05 + k * 0.22, 0.03 + k * 0.12, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      break;
+  }
+  ctx.restore();
+}
+
+function fireflies(ctx: CanvasRenderingContext2D, t: number, n: number) {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (let i = 0; i < n; i++) {
+    const x = wrap(frac(i, 8) * COLS + Math.sin(t * 0.5 + i) * 0.8, COLS);
+    const y = wrap(frac(i, 9) * ROWS + Math.cos(t * 0.4 + i * 1.3) * 0.8, ROWS);
+    const blink = Math.max(0, Math.sin(t * 2 + i * 1.7));
+    if (blink <= 0) continue;
+    glowDot(ctx, x, y, 0.3, "210,255,110", 0.5 * blink);
+    ctx.fillStyle = `rgba(240,255,190,${blink})`;
+    ctx.fillRect(x - 0.025, y - 0.025, 0.05, 0.05);
+  }
+  ctx.restore();
+}
+
+function butterflies(ctx: CanvasRenderingContext2D, t: number, n: number) {
+  const colors = ["#ffd23d", "#ffffff", "#ff8fb1", "#8fd3ff", "#ffa94d"];
+  for (let i = 0; i < n; i++) {
+    const x = COLS / 2 + Math.sin(t * (0.21 + i * 0.03) + i * 2) * COLS * 0.45;
+    const y = ROWS / 2 + Math.sin(t * (0.17 + i * 0.02) + i) * ROWS * 0.45;
+    const dx = Math.cos(t * (0.21 + i * 0.03) + i * 2);
+    const dy = Math.cos(t * (0.17 + i * 0.02) + i) * 0.8;
+    const flap = 0.3 + 0.7 * Math.abs(Math.sin(t * 14 + i));
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.atan2(dy, dx) + Math.PI / 2);
+    ctx.fillStyle = colors[i % colors.length];
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(side * 0.06 * flap, 0, 0.06 * flap, 0.05, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+/** Big soft shadows of clouds (or volcanic smoke) drifting across in daylight. */
+function drawClouds(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
+  if (s.night || s.theme === "city") return;
+  const t = now / 1000;
+  const smoke = s.theme === "volcano";
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, COLS, ROWS);
+  ctx.clip();
+  for (let i = 0; i < 3; i++) {
+    const cx = wrap(frac(i, 11) * (COLS + 12) + t * (smoke ? 0.35 : 0.22), COLS + 12) - 6;
+    const cy = frac(i, 12) * ROWS;
+    for (let k = 0; k < 4; k++) {
+      const bx = cx + (frac(i * 4 + k, 13) - 0.5) * 3;
+      const by = cy + (frac(i * 4 + k, 14) - 0.5) * 2;
+      const r = 1.4 + frac(i * 4 + k, 15) * 1.2;
+      const g = ctx.createRadialGradient(bx, by, 0, bx, by, r);
+      g.addColorStop(0, smoke ? "rgba(10,5,5,0.2)" : "rgba(10,20,30,0.13)");
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(bx - r, by - r, r * 2, r * 2);
+    }
+  }
+  ctx.restore();
+}
+
+interface Print {
+  x: number;
+  y: number;
+  a: number;
+  t: number;
+}
+/** Footprints are remembered per fight (render-only: they don't affect play). */
+const printsOf = new WeakMap<BattleState, { prints: Print[]; steps: number[] }>();
+const PRINT_THEMES = new Set<Theme>(["snow", "desert", "beach", "swamp", "volcano"]);
+const PRINT_LIFE = 9;
+
+function updatePrints(s: BattleState) {
+  if (!PRINT_THEMES.has(s.theme)) return;
+  let m = printsOf.get(s);
+  if (!m) {
+    m = { prints: [], steps: s.soldiers.map(() => 0) };
+    printsOf.set(s, m);
+  }
+  for (const p of s.soldiers) {
+    const n = Math.floor(p.stride / 0.9);
+    if (n === m.steps[p.index]) continue;
+    m.steps[p.index] = n;
+    if (p.out || p.down > 0 || p.air > 0 || p.z >= 1.5) continue;
+    const here = tileAt(s, p.x, p.y);
+    if (here === "~" || here === "H") continue;
+    const a = Math.atan2(p.vy, p.vx);
+    const side = n % 2 ? 1 : -1;
+    m.prints.push({
+      x: p.x + Math.cos(a + Math.PI / 2) * 0.09 * side,
+      y: p.y + Math.sin(a + Math.PI / 2) * 0.09 * side,
+      a,
+      t: s.time,
+    });
+  }
+  m.prints = m.prints.filter((q) => s.time - q.t < PRINT_LIFE).slice(-160);
+}
+
+function drawPrints(ctx: CanvasRenderingContext2D, s: BattleState) {
+  const m = printsOf.get(s);
+  if (!m) return;
+  const rgb =
+    s.theme === "snow" ? "95,115,155" : s.theme === "volcano" ? "12,8,8" : s.theme === "swamp" ? "30,22,10" : "125,88,45";
+  for (const q of m.prints) {
+    const a = 0.32 * (1 - (s.time - q.t) / PRINT_LIFE);
+    ctx.save();
+    ctx.translate(q.x, q.y);
+    ctx.rotate(q.a);
+    ctx.fillStyle = `rgba(${rgb},${a})`;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 0.08, 0.042, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+/** Neon tubes on city buildings at night: on a wall side facing the street. */
+function neonSigns(s: BattleState) {
+  const colors = ["#ff3fa4", "#3ff4ff", "#7dff6b", "#ffb13f"];
+  const open = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && tile(s, x, y) !== "#";
+  const out: { x0: number; y0: number; x1: number; y1: number; nx: number; ny: number; color: string; h: number }[] = [];
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (tile(s, x, y) !== "#") continue;
+      const h = hash(x * 3, y * 11);
+      if (h % 3 !== 0) continue;
+      const color = colors[h % colors.length];
+      if (open(x, y + 1)) out.push({ x0: x + 0.15, y0: y + 0.88, x1: x + 0.85, y1: y + 0.88, nx: 0, ny: 1, color, h });
+      else if (open(x, y - 1)) out.push({ x0: x + 0.15, y0: y + 0.12, x1: x + 0.85, y1: y + 0.12, nx: 0, ny: -1, color, h });
+      else if (open(x + 1, y)) out.push({ x0: x + 0.88, y0: y + 0.15, x1: x + 0.88, y1: y + 0.85, nx: 1, ny: 0, color, h });
+      else if (open(x - 1, y)) out.push({ x0: x + 0.12, y0: y + 0.15, x1: x + 0.12, y1: y + 0.85, nx: -1, ny: 0, color, h });
+    }
+  }
+  return out;
+}
+
+function drawNeon(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
+  ctx.save();
+  ctx.lineCap = "round";
+  for (const n of neonSigns(s)) {
+    // A few tubes buzz and flicker.
+    const flicker = n.h % 5 === 0 && Math.sin(now / 60 + n.h) > 0.8 ? 0.25 : 1;
+    ctx.globalAlpha = 0.2 * flicker;
+    ctx.strokeStyle = n.color;
+    ctx.lineWidth = 0.4;
+    line(ctx, n.x0, n.y0, n.x1, n.y1);
+    ctx.globalAlpha = flicker;
+    ctx.lineWidth = 0.07;
+    ctx.shadowColor = n.color;
+    ctx.shadowBlur = 10;
+    line(ctx, n.x0, n.y0, n.x1, n.y1);
+    ctx.shadowBlur = 0;
+    // Its reflection in the wet street
+    ctx.globalAlpha = 0.18 * flicker;
+    ctx.lineWidth = 0.12;
+    line(ctx, n.x0 + n.nx * 0.5, n.y0 + n.ny * 0.5, n.x1 + n.nx * 0.5, n.y1 + n.ny * 0.5);
+  }
+  ctx.restore();
+}
+
+/** Soft dark edges and a rim round the battlefield. */
+function drawFrame(ctx: CanvasRenderingContext2D, s: BattleState) {
+  const vg = ctx.createRadialGradient(COLS / 2, ROWS / 2, Math.min(COLS, ROWS) * 0.38, COLS / 2, ROWS / 2, Math.hypot(COLS, ROWS) * 0.56);
+  vg.addColorStop(0, "rgba(0,0,0,0)");
+  vg.addColorStop(1, s.night ? "rgba(0,0,12,0.4)" : "rgba(0,0,0,0.32)");
+  ctx.fillStyle = vg;
+  ctx.fillRect(0, 0, COLS, ROWS);
+  ctx.strokeStyle = "rgba(0,0,0,0.65)";
+  ctx.lineWidth = 0.14;
+  ctx.strokeRect(0, 0, COLS, ROWS);
+  ctx.strokeStyle = "rgba(255,255,255,0.09)";
+  ctx.lineWidth = 0.04;
+  ctx.strokeRect(0.1, 0.1, COLS - 0.2, ROWS - 0.2);
+}
+
+/* ------------------------------------------------------------------ */
+/* Sniper scope                                                        */
+/* ------------------------------------------------------------------ */
+
+const SCOPE_R = 2.1;
+const SCOPE_ZOOM = 2.4;
+/** Where each soldier's scope is looking, eased between frames. */
+const scopeAt = new WeakMap<BattleState, ({ x: number; y: number } | null)[]>();
+
+/** How far the aim line runs before something stops the shot. */
+function shotReach(s: BattleState, p: Soldier, range: number) {
+  const dx = Math.cos(p.facing);
+  const dy = Math.sin(p.facing);
+  const level = shotLevel(p.z);
+  let len = 0;
+  while (len < range) {
+    const px = p.x + dx * len;
+    const py = p.y + dy * len;
+    const t = tileAt(s, px, py);
+    const low = t === "c" || t === "s" || t === "x" || t === "o";
+    if (t === "#" || (low && len > 0.4 && level <= levelAt(s, px, py))) break;
+    if (t === "Y" && Math.hypot(px - Math.floor(px) - 0.5, py - Math.floor(py) - 0.5) < 0.3) break;
+    len += 0.1;
+  }
+  return len;
+}
+
+/**
+ * Holding the sniper's aim shows a magnified view through the scope, placed
+ * on the line of fire: level with the enemy if they're in view (so you can
+ * see how far off you are), otherwise where the shot would stop.
+ */
+function drawScope(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, now: number) {
+  let eased = scopeAt.get(s);
+  if (!eased) {
+    eased = [null, null];
+    scopeAt.set(s, eased);
+  }
+  const c = s.controls[p.index];
+  const mag = Math.hypot(c.aim.x, c.aim.y);
+  if (p.weapon !== "sniper" || !c.aiming || mag < 0.15 || p.down > 0 || p.out || s.phase === "over") {
+    eased[p.index] = null;
+    return;
+  }
+  const dx = Math.cos(p.facing);
+  const dy = Math.sin(p.facing);
+  const range = WEAPONS.sniper.range * (shotLevel(p.z) >= 1 ? 1.3 : 1);
+  const reach = shotReach(s, p, range);
+  let along = Math.min(reach, 6);
+  const foe = s.soldiers[1 - p.index];
+  if (!foe.out && foe.down <= 0 && !concealed(s, foe)) {
+    const fx = foe.x - p.x;
+    const fy = foe.y - p.y;
+    const proj = fx * dx + fy * dy;
+    const off = Math.abs(fx * dy - fy * dx);
+    if (proj > 1 && proj < reach + 1 && off < 3) along = Math.min(proj, reach);
+  }
+  along = Math.max(along, SCOPE_R + 0.5); // never on top of the shooter
+  const want = { x: p.x + dx * along, y: p.y + dy * along };
+  const prev = eased[p.index];
+  const at = prev ? { x: prev.x + (want.x - prev.x) * 0.3, y: prev.y + (want.y - prev.y) * 0.3 } : want;
+  eased[p.index] = at;
+  const { x: cx, y: cy } = at;
+  const R = SCOPE_R;
+
+  // The magnified view
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = BG;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+  ctx.translate(cx, cy);
+  ctx.scale(SCOPE_ZOOM, SCOPE_ZOOM);
+  ctx.translate(-cx, -cy);
+  drawField(ctx, s, now);
+  ctx.restore();
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.clip();
+  // Lens: a cool tint and dark edges
+  const lens = ctx.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);
+  lens.addColorStop(0, "rgba(140,210,255,0.06)");
+  lens.addColorStop(1, "rgba(0,0,0,0.6)");
+  ctx.fillStyle = lens;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+  // Reticle, turned to the line of fire
+  ctx.translate(cx, cy);
+  ctx.rotate(p.facing);
+  ctx.strokeStyle = "rgba(10,10,10,0.9)";
+  ctx.lineWidth = 0.025;
+  for (const [ax, ay] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    line(ctx, ax * 0.18, ay * 0.18, ax * R, ay * R);
+    ctx.lineWidth = 0.08;
+    line(ctx, ax * R * 0.72, ay * R * 0.72, ax * R, ay * R);
+    ctx.lineWidth = 0.025;
+  }
+  ctx.fillStyle = "rgba(10,10,10,0.9)";
+  for (let k = 1; k <= 3; k++) {
+    for (const sgn of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(sgn * k * 0.4, 0, 0.03, 0, Math.PI * 2);
+      ctx.arc(0, sgn * k * 0.4, 0.03, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Red dot; a ring fills while the rifle reloads
+  const ready = p.cooldown <= 0;
+  ctx.fillStyle = ready ? "#ff2a2a" : "rgba(255,60,60,0.45)";
+  ctx.beginPath();
+  ctx.arc(0, 0, 0.055, 0, Math.PI * 2);
+  ctx.fill();
+  if (!ready) {
+    ctx.strokeStyle = "rgba(255,210,61,0.9)";
+    ctx.lineWidth = 0.04;
+    ctx.beginPath();
+    ctx.arc(0, 0, 0.16, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - p.cooldown / WEAPONS.sniper.rate));
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Tube rim and a glint on the glass
+  ctx.save();
+  ctx.lineWidth = 0.24;
+  ctx.strokeStyle = "#111216";
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 0.06;
+  ctx.strokeStyle = hexAlpha(p.color, 0.9);
+  ctx.beginPath();
+  ctx.arc(cx, cy, R + 0.14, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = "rgba(255,255,255,0.18)";
+  ctx.lineWidth = 0.08;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R - 0.3, Math.PI * 1.1, Math.PI * 1.45);
+  ctx.stroke();
+  ctx.restore();
+}
 
 function hash(x: number, y: number) {
   let h = (x * 374761393 + y * 668265263) | 0;
@@ -819,6 +1674,7 @@ function drawBush(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x
   const inside = s.soldiers.find((p) => !p.out && p.down <= 0 && Math.floor(p.x) === x && Math.floor(p.y) === y);
   const moving = inside && Math.hypot(s.controls[inside.index].move.x, s.controls[inside.index].move.y) > 0.2;
   const wob = moving ? Math.sin(now / 50) * 0.03 : 0;
+  if (s.theme === "swamp" || s.theme === "beach") return drawReeds(ctx, s, pal, x, y, now, wob);
   const blobs = [
     [0.3, 0.32, 0.3],
     [0.7, 0.3, 0.28],
@@ -840,11 +1696,30 @@ function drawBush(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x
     ctx.fill();
   });
   // Highlights: snow caps on snow maps, sunlit leaves elsewhere
-  ctx.fillStyle = s.theme === "snow" ? "rgba(255,255,255,0.85)" : s.theme === "desert" ? "rgba(230,210,140,0.35)" : "rgba(160,230,120,0.35)";
+  ctx.fillStyle =
+    s.theme === "snow"
+      ? "rgba(255,255,255,0.85)"
+      : s.theme === "desert"
+        ? "rgba(230,210,140,0.35)"
+        : s.theme === "autumn"
+          ? "rgba(255,210,110,0.4)"
+          : s.theme === "volcano"
+            ? "rgba(140,120,100,0.3)"
+            : "rgba(160,230,120,0.35)";
   for (const [bx, by, r] of blobs.slice(0, 4)) {
     ctx.beginPath();
     ctx.arc(x + bx - r * 0.3, y + by - r * 0.3, r * (s.theme === "snow" ? 0.55 : 0.35), 0, Math.PI * 2);
     ctx.fill();
+  }
+  if (s.theme === "volcano") {
+    // Smouldering: embers glowing in the dry scrub
+    for (let k = 0; k < 3; k++) {
+      const glow = 0.5 + 0.5 * Math.sin(now / 250 + k * 2.1 + x * 3 + y);
+      ctx.fillStyle = `rgba(255,${100 + 90 * glow},30,${0.35 + 0.55 * glow})`;
+      ctx.beginPath();
+      ctx.arc(x + 0.3 + k * 0.2, y + 0.4 + (k % 2) * 0.25, 0.045, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   if (s.theme === "desert") {
     // Dry twigs poking out
@@ -853,6 +1728,52 @@ function drawBush(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x
     for (let k = 0; k < 5; k++) {
       const a = (k / 5) * Math.PI * 2 + x;
       line(ctx, x + 0.5, y + 0.5, x + 0.5 + Math.cos(a) * 0.5, y + 0.5 + Math.sin(a) * 0.5);
+    }
+  }
+}
+
+/** Swamp reeds with cattails, or beach dune grass: a clump of blades. */
+function drawReeds(
+  ctx: CanvasRenderingContext2D,
+  s: BattleState,
+  pal: Palette,
+  x: number,
+  y: number,
+  now: number,
+  wob: number,
+) {
+  const swamp = s.theme === "swamp";
+  ctx.fillStyle = "rgba(0,0,0,0.22)";
+  ctx.beginPath();
+  ctx.ellipse(x + 0.56, y + 0.6, 0.46, 0.42, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = shade(pal.bush[0], -0.15);
+  ctx.beginPath();
+  ctx.ellipse(x + 0.5, y + 0.5, 0.42, 0.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineCap = "round";
+  const breeze = Math.sin(now / 700 + x + y * 0.7) * 0.04 + wob;
+  for (let k = 0; k < 16; k++) {
+    const q = hash(x * 31 + k, y * 17 + k);
+    const a = (k / 16) * Math.PI * 2 + (q % 10) * 0.05;
+    const len = 0.32 + (q % 5) * 0.04;
+    const bx = x + 0.5 + Math.cos(a) * 0.08;
+    const by = y + 0.5 + Math.sin(a) * 0.08;
+    const ex = x + 0.5 + Math.cos(a) * len + breeze;
+    const ey = y + 0.5 + Math.sin(a) * len;
+    ctx.strokeStyle = k % 2 ? pal.bush[0] : pal.bush[1];
+    ctx.lineWidth = 0.045;
+    line(ctx, bx, by, ex, ey);
+    if (swamp && k % 4 === 0) {
+      // Cattail head
+      ctx.fillStyle = "#6b4526";
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.rotate(a);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 0.07, 0.035, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
   }
 }
@@ -886,6 +1807,94 @@ function drawWalls(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette) 
             ctx.fillRect(x + 0.15 + wx * 0.42, y + 0.15 + wy * 0.42, 0.28, 0.28);
           }
         }
+      } else if (s.theme === "swamp") {
+        // Stilt shack: weathered planks
+        ctx.strokeStyle = "rgba(40,25,10,0.45)";
+        ctx.lineWidth = 0.03;
+        for (let k = 1; k < 5; k++) line(ctx, x + k * 0.2, y, x + k * 0.2, y + 1);
+        ctx.fillStyle = "rgba(30,20,10,0.6)";
+        for (let k = 0; k < 5; k++) ctx.fillRect(x + k * 0.2 + 0.08, y + 0.1 + (h % 3) * 0.05, 0.03, 0.03);
+      } else if (s.theme === "autumn") {
+        // Log cabin: stacked logs, cut ends showing at the corners
+        for (let k = 0; k < 4; k++) {
+          ctx.fillStyle = k % 2 ? "rgba(255,220,170,0.08)" : "rgba(0,0,0,0.1)";
+          ctx.fillRect(x, y + k * 0.25, 1.01, 0.25);
+          ctx.strokeStyle = "rgba(40,20,8,0.5)";
+          ctx.lineWidth = 0.03;
+          line(ctx, x, y + k * 0.25, x + 1, y + k * 0.25);
+        }
+        for (const [edge, ex] of [
+          [!isWall(x - 1, y), x + 0.1],
+          [!isWall(x + 1, y), x + 0.9],
+        ] as const) {
+          if (!edge) continue;
+          for (let k = 0; k < 4; k++) {
+            ctx.fillStyle = "#c79a62";
+            ctx.beginPath();
+            ctx.arc(ex, y + 0.125 + k * 0.25, 0.1, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "rgba(90,55,25,0.6)";
+            ctx.lineWidth = 0.02;
+            ctx.beginPath();
+            ctx.arc(ex, y + 0.125 + k * 0.25, 0.05, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+      } else if (s.theme === "ruins") {
+        // Big old blocks, chipped, with moss in the cracks
+        ctx.strokeStyle = "rgba(60,50,30,0.4)";
+        ctx.lineWidth = 0.035;
+        line(ctx, x, y + 0.5, x + 1, y + 0.5);
+        line(ctx, x + (y % 2 ? 0.35 : 0.65), y, x + (y % 2 ? 0.35 : 0.65), y + 0.5);
+        line(ctx, x + (y % 2 ? 0.7 : 0.3), y + 0.5, x + (y % 2 ? 0.7 : 0.3), y + 1);
+        if (h % 3 === 0) {
+          ctx.fillStyle = "rgba(70,120,45,0.55)";
+          ctx.beginPath();
+          ctx.ellipse(x + 0.3 + (h % 4) * 0.12, y + 0.5, 0.22, 0.08, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (h % 4 === 1) {
+          ctx.fillStyle = "rgba(0,0,0,0.18)";
+          ctx.beginPath();
+          ctx.moveTo(x + 0.7, y);
+          ctx.lineTo(x + 1, y);
+          ctx.lineTo(x + 1, y + 0.3);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else if (s.theme === "volcano") {
+        // Basalt: hexagonal columns with molten cracks
+        ctx.strokeStyle = "rgba(0,0,0,0.5)";
+        ctx.lineWidth = 0.03;
+        for (const [hx, hy] of [
+          [0.28, 0.28],
+          [0.72, 0.5],
+          [0.3, 0.75],
+        ]) {
+          ctx.beginPath();
+          for (let k = 0; k < 6; k++) {
+            const a = (k / 6) * Math.PI * 2;
+            ctx.lineTo(x + hx + Math.cos(a) * 0.22, y + hy + Math.sin(a) * 0.22);
+          }
+          ctx.closePath();
+          ctx.stroke();
+        }
+        if (h % 3 === 0) {
+          ctx.strokeStyle = "rgba(255,110,30,0.7)";
+          ctx.lineWidth = 0.035;
+          line(ctx, x + 0.1, y + 0.6, x + 0.5, y + 0.5);
+          line(ctx, x + 0.5, y + 0.5, x + 0.85, y + 0.7);
+        }
+      } else if (s.theme === "beach") {
+        // Concrete bunker: panel seams, a dark firing slit facing out
+        ctx.strokeStyle = "rgba(0,0,0,0.15)";
+        ctx.lineWidth = 0.025;
+        line(ctx, x + 0.5, y, x + 0.5, y + 1);
+        ctx.fillStyle = "rgba(10,10,12,0.85)";
+        if (!isWall(x, y + 1)) ctx.fillRect(x + 0.15, y + 0.68, 0.7, 0.1);
+        if (!isWall(x, y - 1)) ctx.fillRect(x + 0.15, y + 0.22, 0.7, 0.1);
+        ctx.fillStyle = "rgba(90,110,60,0.25)"; // weathering
+        if (h % 3 === 0) ctx.fillRect(x + 0.1, y + 0.4, 0.4, 0.15);
       } else if (s.theme === "desert") {
         // Adobe: smooth with the odd crack
         if (h % 3 === 0) {

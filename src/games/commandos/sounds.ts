@@ -113,6 +113,10 @@ export function playBattleEvents(events: BattleEvent[]) {
         sfx.noise({ dur: 0.04, vol: 0.12, filter: "bandpass", freq: 1300, delay: 0.07 });
         break;
 
+      case "burn": // lava sizzle
+        sfx.noise({ dur: 0.18, vol: 0.12, filter: "highpass", freq: 2200, to: 4500 });
+        break;
+
       case "covered": // round thuds into the cover you're ducked behind
         sfx.noise({ dur: 0.06, vol: 0.12, filter: "lowpass", freq: 800 });
         break;

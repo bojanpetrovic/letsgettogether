@@ -201,8 +201,9 @@ function Battle({
         } else if (quick) tp.lastUp = now;
         else tp.count = 0;
       }
-      // Bombs are thrown when you let go of the aim stick.
-      if (g.stick === "aim" && state.soldiers[g.player].weapon === "grenade" && e.type === "pointerup") {
+      // Bombs are thrown, and the sniper fires, when you let go of the aim stick.
+      const weapon = state.soldiers[g.player].weapon;
+      if (g.stick === "aim" && (weapon === "grenade" || weapon === "sniper") && e.type === "pointerup") {
         state.controls[g.player].throwAt = stickValue(state, g.view);
       }
     };
