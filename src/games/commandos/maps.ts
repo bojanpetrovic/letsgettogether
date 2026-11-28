@@ -17,7 +17,7 @@
  *   L  lamp post: lights the area at night
  *   T  watchtower deck: up a ladder, shoot over low cover
  *   H  ladder: the only way on or off a tower
- *   ~  water (ice on snow maps: slippery)
+ *   ~  water (ice on snow maps: slippery; lava on volcano maps: burns)
  *   2  Blue's start (mirrors to Red's start, 1)
  *   r  respawn point
  *
@@ -33,7 +33,17 @@
 
 export type Tile = "." | "#" | "c" | "s" | "x" | "o" | "Y" | "b" | "L" | "T" | "H" | "~";
 
-export type Theme = "grass" | "jungle" | "city" | "snow" | "desert";
+export type Theme =
+  | "grass"
+  | "jungle"
+  | "city"
+  | "snow"
+  | "desert"
+  | "swamp"
+  | "volcano"
+  | "autumn"
+  | "ruins"
+  | "beach";
 
 export const COLS = 12;
 export const ROWS = 15;
@@ -198,6 +208,153 @@ export const MAPS: MapDef[] = [
       "............",
       "............",
       "------d.....",
+      "............",
+      "............",
+      "............",
+    ],
+  },
+  {
+    id: "bayou",
+    name: "Bayou",
+    blurb: "Murky channels, reeds to hide in and a lookout on stilts. Mind the fog.",
+    theme: "swamp",
+    top: [
+      "..b~~b..Y..2",
+      "Y.~~~..b.TT.",
+      ".b~b..##.TT.",
+      "..b..c#..H..",
+      "~~..Y.....x.",
+      "~b..s.~~b...",
+      "r..b..~~..b.",
+      "Y~.b....b.~Y",
+    ],
+  },
+  {
+    id: "volcano",
+    name: "Magma Core",
+    blurb: "A river of lava with two crossings. Jump it if you dare: lava burns.",
+    theme: "volcano",
+    top: [
+      "2....o..#...",
+      "..x.....#..o",
+      ".o..~~.....r",
+      "....~~..o...",
+      "..#.....s...",
+      ".o..s...o.x.",
+      ".~...~~...~.",
+      "~~~.~~~~.~~~",
+    ],
+    heights: [
+      ".........111",
+      ".........111",
+      "..........u.",
+      "............",
+      "............",
+      "............",
+      "............",
+      "............",
+    ],
+  },
+  {
+    id: "autumn",
+    name: "Autumn Woods",
+    blurb: "Red and gold trees, a log cabin and a leafy hill to snipe from.",
+    theme: "autumn",
+    top: [
+      "...Y..b..Y.2",
+      ".Y...##.....",
+      "..b..#c..Y..",
+      "Y....b...b..",
+      "....s...Y...",
+      ".b...c.b...Y",
+      "r..Y..~~.s..",
+      "Y.b..YY..b.Y",
+    ],
+    heights: [
+      "............",
+      "............",
+      "............",
+      "111.........",
+      "11u.........",
+      "............",
+      "............",
+      "............",
+    ],
+  },
+  {
+    id: "temple",
+    name: "Lost Temple",
+    blurb: "Crumbling halls, rows of columns and a raised altar in the middle.",
+    theme: "ruins",
+    top: [
+      "2..o.o..#..r",
+      "...#....#...",
+      ".##.#.b....o",
+      "..o...~~.o..",
+      "b.o..#~~....",
+      ".......o..b.",
+      "o.c.......#.",
+      "..#......#..",
+    ],
+    heights: [
+      "............",
+      "............",
+      "............",
+      "............",
+      "............",
+      ".....u......",
+      "....1111....",
+      "....1111....",
+    ],
+  },
+  {
+    id: "beach",
+    name: "Beach Head",
+    blurb: "Waves on the shore, concrete bunkers and dunes behind the sand.",
+    theme: "beach",
+    top: [
+      "~~~~~...#..2",
+      "~~~~..o.#...",
+      "~~~..s...s..",
+      "~~.Y....c...",
+      "~..o.ss...b.",
+      "~.....#..o..",
+      "..Y..r.#....",
+      ".b..s..s..b.",
+    ],
+    heights: [
+      "............",
+      "............",
+      "..........u.",
+      ".........111",
+      ".........111",
+      "..........u.",
+      "............",
+      "............",
+    ],
+  },
+  {
+    id: "neon",
+    name: "Neon Nights",
+    blurb: "Rain-soaked alleys at night, neon signs and a sunken plaza.",
+    theme: "city",
+    night: true,
+    top: [
+      "2...#...L...",
+      "....#..c..x.",
+      ".L..##...##.",
+      "...c.....#..",
+      "##...L.b....",
+      "...x...##.c.",
+      ".c..b..#..L.",
+      "..L..cc..L..",
+    ],
+    heights: [
+      "............",
+      "............",
+      "......---...",
+      "......--d...",
+      "............",
       "............",
       "............",
       "............",

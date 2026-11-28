@@ -36,27 +36,28 @@ export function Commandos() {
     >
       <section className="flex flex-col gap-3">
         <Label>Battlefield</Label>
-        <div className="flex flex-col gap-2.5">
+        <div className="grid grid-cols-3 gap-2">
           {MAPS.map((m) => (
             <button
               key={m.id}
               type="button"
               onClick={() => setMapId(m.id)}
               aria-pressed={mapId === m.id}
-              className={`flex items-center gap-3 rounded-2xl border-2 p-2.5 text-left transition-colors ${
+              className={`flex flex-col items-center gap-1.5 rounded-2xl border-2 p-2 transition-colors ${
                 mapId === m.id
                   ? "border-white bg-white/10"
                   : "border-white/10 bg-white/[0.03] active:bg-white/10"
               }`}
             >
               <MapThumb id={m.id} />
-              <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="font-bold">{m.name}</span>
-                <span className="text-sm leading-snug text-white/60">{m.blurb}</span>
-              </span>
+              <span className="text-center text-xs font-bold leading-tight">{m.name}</span>
             </button>
           ))}
         </div>
+        <p className="text-sm leading-snug text-white/60">
+          <b className="text-white">{MAPS.find((m) => m.id === mapId)!.name}:</b>{" "}
+          {MAPS.find((m) => m.id === mapId)!.blurb}
+        </p>
       </section>
 
       <OptionGroup label="Lives" options={LIVES_OPTIONS} value={lives} onChange={setLives} />
@@ -67,6 +68,11 @@ export function Commandos() {
             <b className="text-white">Left thumb:</b> move. <b className="text-white">Right thumb:</b>{" "}
             aim. Push it far to fire. Bombs are thrown when you let go: the further
             you push, the further they fly.
+          </li>
+          <li>
+            <b className="text-white">Sniper:</b> aim gently and a scope zooms in on your line of fire;{" "}
+            <b className="text-white">let go to shoot</b>. Let the stick slide back to the middle first
+            to hold fire.
           </li>
           <li>
             <b className="text-white">Pick up</b> weapons by walking over them: machine gun, shotgun,
@@ -85,7 +91,7 @@ export function Commandos() {
             <b className="text-white">Hide</b> in bushes (you fade out until you fire).{" "}
             <b className="text-white">Take the high ground</b>: hills, rooftops and towers (up ramps,
             stairs and ladders) let you shoot over crates and sandbags. Shoot crates open, and keep
-            away from red barrels.
+            away from red barrels. On Magma Core, lava burns: jump over it.
           </li>
         </ul>
       </InfoCard>
@@ -140,7 +146,7 @@ function MapThumb({ id }: { id: string }) {
   return (
     <svg
       viewBox={`0 0 ${COLS} ${ROWS}`}
-      className="h-[60px] w-12 shrink-0 overflow-hidden rounded-md"
+      className="aspect-[12/15] w-full overflow-hidden rounded-md"
       shapeRendering="crispEdges"
     >
       {map.tiles.map((t, i) => (

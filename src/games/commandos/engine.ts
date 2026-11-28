@@ -9,6 +9,9 @@
  * fired from its own level or below, but a commando on high ground or up a
  * watchtower shoots straight over it. Jump over low cover and down drops;
  * duck to take full cover behind it or in a trench.
+ *
+ * The sniper is aimed gently (the scope shows where the shot will go) and
+ * fires when you let go of the aim stick. Lava burns anyone standing in it.
  */
 
 import { buildMap, COLS, MAPS, ROWS, type Spawn, type Theme, type Tile } from "./maps";
@@ -102,6 +105,8 @@ export interface Soldier {
   /** Walking animation phase. */
   stride: number;
   out: boolean;
+  /** Seconds towards the next lava burn. */
+  burn: number;
 }
 
 export interface Controls {
@@ -110,7 +115,7 @@ export interface Controls {
   /** Aim stick, -1…1. */
   aim: Vec;
   aiming: boolean;
-  /** Set when the aim stick is released while holding bombs. */
+  /** Set when the aim stick is released while holding bombs or the sniper. */
   throwAt: Vec | null;
   /** One-shot taps from the UI: weapon button, double / triple tap on MOVE. */
   switchWeapon: boolean;
@@ -198,7 +203,8 @@ export type BattleEvent =
   | { type: "land" }
   | { type: "duck"; down: boolean }
   | { type: "switch" }
-  | { type: "covered" };
+  | { type: "covered" }
+  | { type: "burn" };
 
 export interface BattleState {
   /** Screen size (px); the world is COLS × ROWS tiles. */
@@ -264,6 +270,11 @@ const MAX_PICKUPS = 6;
 const FIRE_DEADZONE = 0.35;
 const AIM_DEADZONE = 0.15;
 const PICKUP_REACH = 0.55;
+/** Lava: damage every BURN_TICK seconds while standing in it (jump over it!). */
+const LAVA_DMG = 9;
+const BURN_TICK = 0.25;
+/** The sniper's aim swings smoothly towards the stick (1/s): a steady hand. */
+const SNIPER_STEADY = 9;
 /** Seconds after firing (or being hit) that a bush stops hiding you. */
 export const REVEAL_TIME = 0.8;
 
@@ -367,6 +378,7 @@ function newSoldier(index: number, lives: number): Soldier {
     hitAt: -10,
     stride: 0,
     out: false,
+    burn: 0,
   };
 }
 
@@ -590,17 +602,53 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
     s.events.push({ type: "land" });
   }
 
+  // Lava burns while you stand in it (jumping over is fine).
+  if (s.theme === "volcano" && tileAt(s, p.x, p.y) === "~" && p.air <= 0) {
+    p.burn += dt;
+    if (p.burn >= BURN_TICK) {
+      p.burn -= BURN_TICK;
+      s.events.push({ type: "burn" });
+      for (let k = 0; k < 3; k++) {
+        s.particles.push({
+          x: p.x + (Math.random() - 0.5) * 0.4,
+          y: p.y + (Math.random() - 0.5) * 0.4,
+          vx: (Math.random() - 0.5) * 0.6,
+          vy: -0.8 - Math.random() * 0.8,
+          age: 0,
+          life: 0.6,
+          color: Math.random() < 0.5 ? "#ffb02e" : "#ff5a1f",
+          size: 0.08,
+        });
+      }
+      hurt(s, p, LAVA_DMG, 1 - p.index);
+      if (p.down > 0) return;
+    }
+  } else p.burn = BURN_TICK * 0.7; // stepping in bites almost at once
+
   // Aim + fire
   const aimMag = Math.hypot(c.aim.x, c.aim.y);
-  if (aimMag > AIM_DEADZONE) p.facing = Math.atan2(c.aim.y, c.aim.x);
-  else if (mag > 0.2) p.facing = Math.atan2(my, mx);
+  const sniper = p.weapon === "sniper";
+  // The sniper fires when you let go, along the aim you were holding
+  // (before anything else can turn the soldier). Let go with the stick back
+  // in the middle to hold fire.
+  if (sniper && c.throwAt) {
+    if (Math.hypot(c.throwAt.x, c.throwAt.y) > AIM_DEADZONE && p.cooldown <= 0) fire(s, p);
+    c.throwAt = null;
+  }
+  if (aimMag > AIM_DEADZONE) {
+    const want = Math.atan2(c.aim.y, c.aim.x);
+    if (sniper) {
+      const d = Math.atan2(Math.sin(want - p.facing), Math.cos(want - p.facing));
+      p.facing += d * Math.min(1, SNIPER_STEADY * dt);
+    } else p.facing = want;
+  } else if (mag > 0.2 && !(sniper && c.aiming)) p.facing = Math.atan2(my, mx);
 
   if (p.weapon === "grenade") {
     if (c.throwAt) {
       const t = c.throwAt;
       if (Math.hypot(t.x, t.y) > FIRE_DEADZONE * 0.7 && p.cooldown <= 0) throwGrenade(s, p, t);
     }
-  } else if (aimMag > FIRE_DEADZONE && p.cooldown <= 0) fire(s, p);
+  } else if (!sniper && aimMag > FIRE_DEADZONE && p.cooldown <= 0) fire(s, p);
   c.throwAt = null;
 }
 
@@ -714,6 +762,21 @@ function fire(s: BattleState, p: Soldier) {
   p.firedAt = s.time;
   p.shield = 0; // firing ends spawn protection
   s.events.push({ type: "shot", weapon: p.weapon });
+  if (p.weapon !== "rocket") {
+    // A spent case flicks out to the right of the gun.
+    const side = p.facing + Math.PI / 2 + (Math.random() - 0.5) * 0.6;
+    const v = 1.6 + Math.random() * 1.2;
+    s.particles.push({
+      x: p.x + Math.cos(p.facing) * 0.15,
+      y: p.y + Math.sin(p.facing) * 0.15,
+      vx: Math.cos(side) * v,
+      vy: Math.sin(side) * v,
+      age: 0,
+      life: 1.4,
+      color: p.weapon === "shotgun" ? "#c0392b" : "#e0b54a",
+      size: p.weapon === "sniper" ? 0.08 : 0.055,
+    });
+  }
   spendAmmo(s, p);
 }
 
