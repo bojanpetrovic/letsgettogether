@@ -14,6 +14,8 @@ export interface RaceConfig {
   laps: number;
   /** Item boxes on the track (oil, nitro, rockets, shields). */
   items: boolean;
+  /** Padded bumpers along both edges keep the cars on the road. */
+  barriers: boolean;
 }
 
 export type ItemKind = "oil" | "nitro" | "rocket" | "shield";
@@ -62,6 +64,8 @@ export interface Car {
   spin: number;
   /** Direction it keeps sliding in while it spins. */
   slide?: number;
+  /** Direction it's actually travelling (lags behind where it points on snow). */
+  drift?: number;
   /** Seconds of nitro left. */
   boost: number;
   /** Seconds of shield left. */
@@ -117,6 +121,7 @@ export type RaceEvent =
   | { type: "lap"; car: number; final: boolean }
   | { type: "bump"; power: number }
   | { type: "wall" }
+  | { type: "barrier"; power: number }
   | { type: "finish"; car: number }
   | { type: "item" }
   | { type: "oil" }
@@ -167,11 +172,13 @@ const REVERSE_FROM = 0.3;
 const GRASS_DRAG = 3;
 const COAST_DRAG = 0.6;
 /** Max turning rate (rad/s), reached from this fraction of top speed. */
-const TURN_RATE = 3.9;
+const TURN_RATE = 5.2;
 const TURN_FULL_AT = 0.15;
 /** Full lock is a quarter turn of the wheel either way. */
 export const WHEEL_MAX = (90 * Math.PI) / 180;
 const WHEEL_RETURN = 9; // 1/s spring back when let go
+/** How quickly the car's travel catches up with where it points on snow (1/s). */
+const SNOW_GRIP = 5;
 /** Local search window (samples) for tracking where a car is on the track. */
 const TRACK_WINDOW = 14;
 
@@ -203,8 +210,13 @@ const scaleOf = (s: { w: number; h: number }) => {
   const a = trackArea(s);
   return Math.min(a.w, a.h);
 };
-export const roadWidth = (s: { w: number; h: number }) => scaleOf(s) * 0.095;
-export const carLength = (s: { w: number; h: number }) => roadWidth(s) * 0.46;
+export const roadWidth = (s: { w: number; h: number }) => scaleOf(s) * 0.115;
+/** Kerb width beside the road, as a share of the road width. */
+export const KERB = 0.16;
+/** Bumpers stand just beyond the kerb: distance of their middle from the centre line (× road width). */
+export const BARRIER_AT = 0.5 + KERB + 0.05;
+/** Cars keep their size; the wide road leaves room to overtake. */
+export const carLength = (s: { w: number; h: number }) => scaleOf(s) * 0.0437;
 
 export interface Rect {
   x: number;
@@ -452,8 +464,14 @@ function drive(s: RaceState, car: Car, ctl: Controls, dt: number) {
   const grip = Math.min(1, Math.abs(car.speed) / (TURN_FULL_AT * top));
   car.heading += steer * TURN_RATE * grip * Math.sign(car.speed) * dt;
 
+  // On snow the tyres only slowly drag the car round to where it points.
+  if (s.track.theme === "snow" && car.spin <= 0) {
+    const was = car.drift ?? car.heading;
+    const d = Math.atan2(Math.sin(car.heading - was), Math.cos(car.heading - was));
+    car.drift = was + d * Math.min(1, SNOW_GRIP * dt);
+  } else car.drift = car.heading;
   // While spinning it keeps sliding the way it was going, not where it points.
-  const travel = car.spin > 0 ? (car.slide ?? car.heading) : car.heading;
+  const travel = car.spin > 0 ? (car.slide ?? car.heading) : car.drift;
   if (car.spin <= 0) car.slide = undefined;
   car.x += Math.cos(travel) * car.speed * dt;
   car.y += Math.sin(travel) * car.speed * dt;
@@ -472,18 +490,25 @@ function drive(s: RaceState, car: Car, ctl: Controls, dt: number) {
     car.speed *= 0.3;
   }
 
-  // Bridges have railings: keep the car on the deck.
-  if (s.track.elev[car.idx] > 0.02) railings(s, car, top);
+  // Bridges have railings, tunnels have walls, and the bumpers (if on) line every bit of road.
+  const w = s.track.width;
+  if (Math.abs(s.track.elev[car.idx]) > 0.02) railings(s, car, top, w * 0.5 - carLength(s) * 0.3, false);
+  else if (s.config.barriers) railings(s, car, top, w * (0.5 + KERB) - carLength(s) * 0.3, true);
 
-  // Grass check + dust.
+  // Grass check + dust (with bumpers, the kerb is part of the road).
   const dist = distanceToCentre(s, car);
-  car.offTrack = dist > s.track.width / 2;
+  car.offTrack = dist > w / 2 + (s.config.barriers ? w * KERB : 0);
   if (car.offTrack && Math.abs(car.speed) > top * 0.15 && Math.random() < 0.5) {
     s.dust.push({ x: car.x - Math.cos(car.heading) * r, y: car.y - Math.sin(car.heading) * r, age: 0 });
   }
 }
 
-function railings(s: RaceState, car: Car, top: number) {
+/**
+ * Keep a car within `limit` of the centre line. A bridge railing scrapes
+ * it along; a padded bumper turns it back along the road, keeping most of
+ * its speed (a head-on hit loses more than a glancing one).
+ */
+function railings(s: RaceState, car: Car, top: number, limit: number, bumper: boolean) {
   const t = s.track;
   const n = t.x.length;
   let bi = car.idx;
@@ -496,19 +521,29 @@ function railings(s: RaceState, car: Car, top: number) {
       bi = i;
     }
   }
-  const limit = t.width * 0.5 - carLength(s) * 0.3;
   if (best <= limit) return;
   const nx = (car.x - t.x[bi]) / best;
   const ny = (car.y - t.y[bi]) / best;
   car.x = t.x[bi] + nx * limit;
   car.y = t.y[bi] + ny * limit;
-  // Scrape along the rail: lose the sideways part and a little speed.
-  if (Math.abs(car.speed) > top * 0.25) s.events.push({ type: "wall" });
-  car.speed *= 0.97;
   const along = Math.atan2(t.dy[bi], t.dx[bi]) + (Math.cos(car.heading - Math.atan2(t.dy[bi], t.dx[bi])) < 0 ? Math.PI : 0);
   let d = along - car.heading;
   d = Math.atan2(Math.sin(d), Math.cos(d));
-  car.heading += d * 0.25;
+  if (!bumper) {
+    // Scrape along the rail: lose the sideways part and a little speed.
+    if (Math.abs(car.speed) > top * 0.25) s.events.push({ type: "wall" });
+    car.speed *= 0.97;
+    car.heading += d * 0.25;
+    return;
+  }
+  // How square-on it hit (0 = sliding along, 1 = straight into it).
+  const impact = Math.abs(Math.sin(d));
+  if (impact > 0.25 && Math.abs(car.speed) > top * 0.2) s.events.push({ type: "barrier", power: impact });
+  car.speed *= 1 - 0.3 * impact;
+  car.heading += d * 0.35;
+  // A little bounce back off the padding.
+  car.x -= nx * impact * carLength(s) * 0.08;
+  car.y -= ny * impact * carLength(s) * 0.08;
 }
 
 /** Height of the road under a car (0 ground … 1 bridge). */
@@ -668,7 +703,7 @@ function updateItems(s: RaceState, dt: number) {
     // Drive through a box to get a random item.
     if (car.item === null && !car.finished) {
       for (const b of s.boxes) {
-        if (b.respawn > 0 || carElev(s, car) > 0.5) continue;
+        if (b.respawn > 0 || Math.abs(carElev(s, car)) > 0.5) continue;
         const p = boxPos(s, b);
         if (Math.hypot(p.x - car.x, p.y - car.y) > L * 0.75) continue;
         b.respawn = BOX_RESPAWN;

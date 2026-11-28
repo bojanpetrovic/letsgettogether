@@ -1,4 +1,5 @@
 import {
+  BARRIER_AT,
   bestLap,
   boxPos,
   carElev,
@@ -16,11 +17,27 @@ import {
   type RaceState,
   type Rect,
 } from "./engine";
-import type { Track } from "./tracks";
+import type { RaceTheme, Track } from "./tracks";
 
 const BG = "#0b0b1a";
-const GRASS = "#1b4a2a";
-const ASPHALT = "#3b3b47";
+/** Colours for each kind of circuit. */
+interface Look {
+  ground: string;
+  asphalt: string;
+  /** Run-off on the outside of corners (sand, snowbank, tarmac…). */
+  runoff: string;
+  /** Tunnel roof: the hill, block or rock the road dives under. */
+  roof: string;
+  roofEdge: string;
+  roofTop: string;
+}
+const LOOKS: Record<RaceTheme, Look> = {
+  grass: { ground: "#1b4a2a", asphalt: "#3b3b47", runoff: "#b9a46e", roof: "#2f6b3a", roofEdge: "#173d22", roofTop: "#3f8a45" },
+  city: { ground: "#4b4e59", asphalt: "#2d2e36", runoff: "#5f626d", roof: "#7d808c", roofEdge: "#3e4049", roofTop: "#9a9da8" },
+  snow: { ground: "#e4ebf3", asphalt: "#474a55", runoff: "#f7fafd", roof: "#eef3f8", roofEdge: "#7d8a9a", roofTop: "#ffffff" },
+  desert: { ground: "#d4b277", asphalt: "#46413d", runoff: "#c29a5e", roof: "#b47a45", roofEdge: "#6e4422", roofTop: "#cf9a62" },
+};
+const lookOf = (s: RaceState) => LOOKS[s.track.theme];
 const GAS = "#7dff6b";
 const BRAKE = "#ff9f43";
 
@@ -34,8 +51,13 @@ export function drawRace(ctx: CanvasRenderingContext2D, s: RaceState, now: numbe
   drawDust(ctx, s);
   // Ground level first, then bridge decks, then whatever is up on them.
   drawBoxes(ctx, s, now);
-  for (const o of s.oils) if (s.track.elev[o.idx] < 0.5) drawOil(ctx, s, o);
-  for (const car of s.cars) if (carElev(s, car) === 0) drawCar(ctx, s, car, now);
+  // Underground first, then the tunnel roofs over them (and any road on top).
+  const deep = (e: number) => e < -0.3;
+  for (const o of s.oils) if (deep(s.track.elev[o.idx])) drawOil(ctx, s, o);
+  for (const car of s.cars) if (deep(carElev(s, car))) drawCar(ctx, s, car, now);
+  drawTunnels(ctx, s);
+  for (const o of s.oils) if (!deep(s.track.elev[o.idx]) && s.track.elev[o.idx] < 0.5) drawOil(ctx, s, o);
+  for (const car of s.cars) if (!deep(carElev(s, car)) && carElev(s, car) <= 0) drawCar(ctx, s, car, now);
   drawBridges(ctx, s);
   for (const o of s.oils) if (s.track.elev[o.idx] >= 0.5) drawOil(ctx, s, o);
   for (const car of s.cars) if (carElev(s, car) > 0) drawCar(ctx, s, car, now);
@@ -43,7 +65,9 @@ export function drawRace(ctx: CanvasRenderingContext2D, s: RaceState, now: numbe
   drawSmoke(ctx, s, now);
   drawSparks(ctx, s);
   drawGantry(ctx, s);
-  drawTreeTops(ctx, s);
+  drawTreeTops(ctx, s, now);
+  drawTunnelMarkers(ctx, s, now);
+  drawWeather(ctx, s, now);
   drawLights(ctx, s);
   for (const i of [0, 1]) drawZone(ctx, s, i, now);
   for (const i of [0, 1]) drawNotes(ctx, s, i, now);
@@ -65,23 +89,22 @@ function drawCircuit(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
   const a = trackArea(s);
   const t = s.track;
   const sc = sceneryFor(s);
+  const look = lookOf(s);
   ctx.save();
-  ctx.fillStyle = GRASS;
+  ctx.fillStyle = look.ground;
   ctx.fillRect(a.x, a.y, a.w, a.h);
-  // Subtle mowing stripes
-  ctx.fillStyle = "rgba(255,255,255,0.025)";
-  const stripe = a.h / 12;
-  for (let i = 0; i < 12; i += 2) ctx.fillRect(a.x, a.y + i * stripe, a.w, stripe);
-  // Grass tufts and flowers
+  drawGroundTexture(ctx, s, a);
+  // Tufts and flowers, litter and stains, snow drifts, pebbles…
   for (const d of sc.tufts) {
-    ctx.fillStyle = d.flower ? d.color : "rgba(0,0,0,0.12)";
+    ctx.fillStyle = d.flower ? d.color : tuftColor(t.theme);
     ctx.beginPath();
-    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+    if (t.theme === "snow" && !d.flower) ctx.ellipse(d.x, d.y, d.r * 2.2, d.r * 0.9, 0.3, 0, Math.PI * 2);
+    else ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
     ctx.fill();
   }
-  if (sc.pond) drawPond(ctx, sc.pond, now);
-  // Run-off sand on the outside of the sharpest corners
-  ctx.fillStyle = "#b9a46e";
+  if (sc.pond) drawPond(ctx, sc.pond, now, t.theme);
+  // Run-off on the outside of the sharpest corners
+  ctx.fillStyle = look.runoff;
   for (const g of sc.gravel) {
     ctx.beginPath();
     ctx.ellipse(g.x, g.y, g.rx, g.ry, g.a, 0, Math.PI * 2);
@@ -95,7 +118,7 @@ function drawCircuit(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
       ctx.fillRect(g.x + u * g.rx * 0.7, g.y + v * g.ry * 0.6, 1.5, 1.5);
     }
   }
-  for (const b of sc.trees) drawTreeShadow(ctx, b);
+  for (const b of sc.trees) drawTreeShadow(ctx, b, t.theme);
   if (sc.stand) drawGrandstand(ctx, sc.stand, now);
 
   ctx.lineJoin = "round";
@@ -115,7 +138,7 @@ function drawCircuit(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
   ctx.strokeStyle = "#e8e8ee";
   ctx.stroke();
   ctx.lineWidth = t.width * 0.9;
-  ctx.strokeStyle = ASPHALT;
+  ctx.strokeStyle = lookOf(s).asphalt;
   ctx.stroke();
   // Darker racing line worn in by tyres
   ctx.lineWidth = t.width * 0.35;
@@ -141,6 +164,7 @@ function drawCircuit(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
     ctx.stroke();
   }
   for (const w of sc.tyres) drawTyreStack(ctx, w);
+  if (s.config.barriers) drawBarriers(ctx, sc.barrier, t.width);
   for (const b of sc.boards) drawBoard(ctx, b, t.width);
   tracePath(ctx, s);
   // Centre line
@@ -219,7 +243,7 @@ function drawCar(ctx: CanvasRenderingContext2D, s: RaceState, car: Car, now: num
   const W = L * 0.56;
   const h = W / 2;
   const ctl = s.controls[car.index];
-  const e = carElev(s, car);
+  const e = Math.max(0, carElev(s, car));
   const racing = s.phase !== "countdown";
   ctx.save();
   ctx.translate(car.x, car.y);
@@ -643,7 +667,7 @@ function drawBridges(ctx: CanvasRenderingContext2D, s: RaceState) {
     ctx.setLineDash([W * 0.08, W * 0.14]);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.strokeStyle = ASPHALT;
+    ctx.strokeStyle = lookOf(s).asphalt;
     ctx.lineWidth = W * 0.94;
     ctx.stroke();
     ctx.strokeStyle = "rgba(255,255,255,0.22)";
@@ -956,6 +980,8 @@ interface Scenery {
   pond: { x: number; y: number; r: number } | null;
   /** Grain in the tarmac: light and dark specks along the road. */
   grain: { x: number; y: number; light: boolean }[];
+  /** Bumper runs along both edges (broken where they'd cross other road or fold in a hairpin). */
+  barrier: { x: number; y: number }[][];
 }
 
 const scenery = new WeakMap<Track, Scenery>();
@@ -1055,15 +1081,21 @@ function sceneryFor(s: RaceState): Scenery {
       for (let gy = 1; gy < grid; gy++) {
         const x = a.x + (a.w * gx) / grid;
         const y = a.y + (a.h * gy) / grid;
-        if (nearLights(x, y, W * 3.5) || inStand(x, y, W)) continue;
-        const r = Math.min(clearance(x, y) - W * 1.1, x - a.x, a.x + a.w - x, y - a.y, a.y + a.h - y) * 0.8;
+        // (The start lights only show during the countdown, so it can sit fairly near them.)
+        if (nearLights(x, y, W * 1.6) || inStand(x, y, W)) continue;
+        // The pond is drawn 1.25× wide with a shore: keep all of it clear of the bumpers.
+        const r = Math.min((clearance(x, y) - W * 0.9) / 1.45, (x - a.x) / 1.4, (a.x + a.w - x) / 1.4, (y - a.y) / 1.1, (a.y + a.h - y) / 1.1);
+        // Keep clear of the sand traps and tyre walls already placed.
+        const pr = Math.min(r, W * 1.6) * 1.3;
+        if (gravel.some((g) => Math.hypot(g.x - x, g.y - y) < g.rx + pr)) continue;
+        if (tyres.some((w) => Math.hypot(w.x - x, w.y - y) < w.r * 6 + pr)) continue;
         if (r > bestR) {
           bestR = r;
           pond = { x, y, r: Math.min(r, W * 1.6) };
         }
       }
     }
-    if (bestR < W * 0.7) pond = null;
+    if (bestR < W * 0.45) pond = null;
   }
 
   // Billboards along the outside of the straights.
@@ -1087,8 +1119,10 @@ function sceneryFor(s: RaceState): Scenery {
       const y = t.y[i] + ny * W * 1.0;
       const blen = W * 1.7;
       const ends = [-0.5, 0.5].map((u) => [x + t.dx[i] * blen * u, y + t.dy[i] * blen * u]);
+      const underRoof = (px: number, py: number) =>
+        t.x.some((tx, j) => t.elev[j] < -0.3 && Math.hypot(tx - px, t.y[j] - py) < W * 1.5);
       const ok =
-        ends.every(([ex, ey]) => inside(ex, ey, 2) && clearance(ex, ey) > W * 0.85) &&
+        ends.every(([ex, ey]) => inside(ex, ey, 2) && clearance(ex, ey) > W * 0.85 && !underRoof(ex, ey)) &&
         !nearLights(x, y, W * 2) &&
         !inStand(x, y, W * 0.5) &&
         !(pond && Math.hypot(pond.x - x, pond.y - y) < pond.r + blen) &&
@@ -1132,41 +1166,195 @@ function sceneryFor(s: RaceState): Scenery {
     const x = a.x + rnd() * a.w;
     const y = a.y + rnd() * a.h;
     if (clearance(x, y) < W * 0.75) continue;
-    const flower = rnd() < 0.3;
+    const flower = rnd() < (t.theme === "grass" ? 0.3 : t.theme === "desert" ? 0.06 : 0);
     tufts.push({ x, y, r: flower ? 1.6 : W * 0.06, flower, color: flowers[k % 3] });
   }
-  const sc: Scenery = { trees, tufts, gravel, tyres, skids, stand, boards, pond, grain };
+  const sc: Scenery = { trees, tufts, gravel, tyres, skids, stand, boards, pond, grain, barrier: barrierRuns(t) };
   scenery.set(t, sc);
   return sc;
 }
 
-function drawTreeShadow(ctx: CanvasRenderingContext2D, b: Tree) {
+function drawTreeShadow(ctx: CanvasRenderingContext2D, b: Tree, theme: RaceTheme) {
   ctx.fillStyle = "rgba(0,0,0,0.25)";
   ctx.beginPath();
-  ctx.arc(b.x + b.r * 0.3, b.y + b.r * 0.35, b.r, 0, Math.PI * 2);
+  if (theme === "city") {
+    // Buildings cast long, square shadows
+    const h = b.r * 0.8;
+    ctx.rect(b.x - h + b.r * 0.45, b.y - h + b.r * 0.55, h * 2, h * 2);
+  } else ctx.arc(b.x + b.r * 0.3, b.y + b.r * 0.35, b.r * (theme === "desert" ? 0.7 : 1), 0, Math.PI * 2);
   ctx.fill();
 }
 
-/** Tree crowns are drawn over everything on the ground. */
-function drawTreeTops(ctx: CanvasRenderingContext2D, s: RaceState) {
+/** Trees (or buildings, pines, cacti) are drawn over everything on the ground. */
+function drawTreeTops(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
+  const theme = s.track.theme;
   for (const b of sceneryFor(s).trees) {
-    const dark = b.tone < 0.5 ? "#1f5a2c" : "#25632f";
-    const light = b.tone < 0.5 ? "#3f8a45" : "#4c9a3f";
-    ctx.fillStyle = dark;
+    if (theme === "city") drawBuilding(ctx, b, now);
+    else if (theme === "snow") drawPine(ctx, b);
+    else if (theme === "desert") drawCactus(ctx, b);
+    else drawLeafyTree(ctx, b);
+  }
+}
+
+function drawLeafyTree(ctx: CanvasRenderingContext2D, b: Tree) {
+  const dark = b.tone < 0.5 ? "#1f5a2c" : "#25632f";
+  const light = b.tone < 0.5 ? "#3f8a45" : "#4c9a3f";
+  ctx.fillStyle = dark;
+  ctx.beginPath();
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2 + b.tone * 6;
+    ctx.moveTo(b.x + Math.cos(a) * b.r * 0.45 + b.r * 0.55, b.y + Math.sin(a) * b.r * 0.45);
+    ctx.arc(b.x + Math.cos(a) * b.r * 0.45, b.y + Math.sin(a) * b.r * 0.45, b.r * 0.55, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.fillStyle = light;
+  ctx.beginPath();
+  ctx.arc(b.x - b.r * 0.2, b.y - b.r * 0.2, b.r * 0.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,0.12)";
+  ctx.beginPath();
+  ctx.arc(b.x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** City block seen from above: a roof with a parapet, vents, sometimes a helipad or garden. */
+function drawBuilding(ctx: CanvasRenderingContext2D, b: Tree, now: number) {
+  const h = b.r * 0.8;
+  const roofs = ["#8d93a3", "#a89c8c", "#7f8a96", "#9aa3a8", "#b39a86"];
+  const roof = roofs[Math.floor(b.tone * roofs.length)];
+  ctx.fillStyle = shade(roof, -0.35);
+  ctx.fillRect(b.x - h, b.y - h, h * 2, h * 2);
+  ctx.fillStyle = roof;
+  ctx.fillRect(b.x - h * 0.86, b.y - h * 0.86, h * 1.72, h * 1.72);
+  if (b.tone < 0.2) {
+    // Helipad
+    ctx.strokeStyle = "#f4f4f4";
+    ctx.lineWidth = Math.max(1, h * 0.06);
     ctx.beginPath();
-    for (let k = 0; k < 6; k++) {
-      const a = (k / 6) * Math.PI * 2 + b.tone * 6;
-      ctx.moveTo(b.x + Math.cos(a) * b.r * 0.45 + b.r * 0.55, b.y + Math.sin(a) * b.r * 0.45);
-      ctx.arc(b.x + Math.cos(a) * b.r * 0.45, b.y + Math.sin(a) * b.r * 0.45, b.r * 0.55, 0, Math.PI * 2);
+    ctx.arc(b.x, b.y, h * 0.55, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#f4f4f4";
+    ctx.font = `900 ${h * 0.7}px system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("H", b.x, b.y + h * 0.04);
+  } else if (b.tone < 0.4) {
+    // Rooftop garden
+    ctx.fillStyle = "#4c8a45";
+    ctx.fillRect(b.x - h * 0.6, b.y - h * 0.6, h * 1.2, h * 1.2);
+    ctx.fillStyle = "#3a7a3a";
+    for (let k = 0; k < 4; k++) {
+      ctx.beginPath();
+      ctx.arc(b.x + (k % 2 ? 0.3 : -0.3) * h, b.y + (k < 2 ? -0.3 : 0.3) * h, h * 0.2, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.fill();
-    ctx.fillStyle = light;
+  } else {
+    // Air-con units and a water tank
+    ctx.fillStyle = "#c9ccd4";
+    for (let k = 0; k < 3; k++) ctx.fillRect(b.x - h * 0.6 + k * h * 0.42, b.y + h * 0.25, h * 0.3, h * 0.3);
+    ctx.fillStyle = "#6b6f7a";
     ctx.beginPath();
-    ctx.arc(b.x - b.r * 0.2, b.y - b.r * 0.2, b.r * 0.5, 0, Math.PI * 2);
+    ctx.arc(b.x + h * 0.35, b.y - h * 0.35, h * 0.28, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "rgba(255,255,255,0.12)";
+    // A blinking light on the tallest
+    if (b.tone > 0.8 && Math.floor(now / 600) % 2 === 0) {
+      ctx.fillStyle = "#ff3b3b";
+      ctx.beginPath();
+      ctx.arc(b.x - h * 0.5, b.y - h * 0.5, Math.max(1.5, h * 0.08), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+/** Snowy pine from above (and now and then a snowman instead). */
+function drawPine(ctx: CanvasRenderingContext2D, b: Tree) {
+  if (b.tone < 0.1) {
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "rgba(120,140,170,0.6)";
+    ctx.lineWidth = 1;
+    for (const [dy, r] of [
+      [b.r * 0.25, b.r * 0.45],
+      [-b.r * 0.25, b.r * 0.32],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(b.x, b.y + dy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#ff8a2a";
     ctx.beginPath();
-    ctx.arc(b.x - b.r * 0.35, b.y - b.r * 0.35, b.r * 0.22, 0, Math.PI * 2);
+    ctx.moveTo(b.x, b.y - b.r * 0.25);
+    ctx.lineTo(b.x + b.r * 0.3, b.y - b.r * 0.2);
+    ctx.lineTo(b.x, b.y - b.r * 0.15);
+    ctx.fill();
+    ctx.fillStyle = "#222";
+    ctx.fillRect(b.x - b.r * 0.12, b.y - b.r * 0.35, b.r * 0.06, b.r * 0.06);
+    ctx.fillRect(b.x + b.r * 0.06, b.y - b.r * 0.35, b.r * 0.06, b.r * 0.06);
+    return;
+  }
+  for (let layer = 0; layer < 3; layer++) {
+    const r = b.r * (1 - layer * 0.28);
+    ctx.fillStyle = layer % 2 ? "#2e6a4f" : "#1f4d3a";
+    ctx.beginPath();
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2 + layer * 0.2 + b.tone * 3;
+      const rr = k % 2 ? r * 0.62 : r;
+      ctx.lineTo(b.x + Math.cos(a) * rr, b.y + Math.sin(a) * rr);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.8)";
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2 + layer * 0.5 + b.tone;
+      ctx.beginPath();
+      ctx.arc(b.x + Math.cos(a) * r * 0.6, b.y + Math.sin(a) * r * 0.6, b.r * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+/** Desert: a saguaro seen from above (arms reaching out), or a red rock. */
+function drawCactus(ctx: CanvasRenderingContext2D, b: Tree) {
+  if (b.tone > 0.65) {
+    ctx.fillStyle = "#a8643a";
+    ctx.beginPath();
+    for (let k = 0; k <= 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      const rr = b.r * (0.6 + noise(b.x + k) * 0.25);
+      ctx.lineTo(b.x + Math.cos(a) * rr, b.y + Math.sin(a) * rr * 0.85);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,220,180,0.3)";
+    ctx.beginPath();
+    ctx.ellipse(b.x - b.r * 0.15, b.y - b.r * 0.2, b.r * 0.3, b.r * 0.18, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+  ctx.lineCap = "round";
+  const arms = 2 + Math.floor(b.tone * 4);
+  ctx.strokeStyle = "#2f7a3a";
+  ctx.lineWidth = b.r * 0.3;
+  for (let k = 0; k < arms; k++) {
+    const a = (k / arms) * Math.PI * 2 + b.tone * 5;
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(b.x + Math.cos(a) * b.r * 0.7, b.y + Math.sin(a) * b.r * 0.7);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#3f9a48";
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.r * 0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#f4e9c8";
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2;
+    ctx.fillRect(b.x + Math.cos(a) * b.r * 0.2 - 0.5, b.y + Math.sin(a) * b.r * 0.2 - 0.5, 1, 1);
+  }
+  if (b.tone < 0.15) {
+    ctx.fillStyle = "#ff6fa0"; // in flower
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r * 0.1, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -1226,7 +1414,83 @@ function drawGrandstand(ctx: CanvasRenderingContext2D, g: NonNullable<Scenery["s
   ctx.restore();
 }
 
-function drawPond(ctx: CanvasRenderingContext2D, p: NonNullable<Scenery["pond"]>, now: number) {
+/**
+ * Where the bumpers run: a line either side of the road, just beyond the
+ * kerb. Left out on bridges (they have railings), where another part of the
+ * road passes, and on the inside of hairpins too tight for the line to bend.
+ */
+function barrierRuns(t: Track) {
+  const n = t.x.length;
+  const o = t.width * BARRIER_AT;
+  const runs: { x: number; y: number }[][] = [];
+  for (const side of [-1, 1]) {
+    const pts = Array.from({ length: n }, (_, i) => ({ x: t.x[i] - t.dy[i] * o * side, y: t.y[i] + t.dx[i] * o * side }));
+    const keep = pts.map((q, i) => {
+      if (Math.abs(t.elev[i]) > 0.02) return false;
+      // Folding: the offset line runs backwards round a tight inside corner.
+      const a = pts[(i - 1 + n) % n];
+      const b = pts[(i + 1) % n];
+      if ((b.x - a.x) * t.dx[i] + (b.y - a.y) * t.dy[i] < t.step * 2 * 0.15) return false;
+      // Another stretch of road right here.
+      for (let j = 0; j < n; j += 2) {
+        const arc = Math.min(Math.abs(i - j), n - Math.abs(i - j)) * t.step;
+        if (arc > t.width * 2 && Math.hypot(t.x[j] - q.x, t.y[j] - q.y) < o - t.width * 0.02) return false;
+      }
+      return true;
+    });
+    let run: { x: number; y: number }[] = [];
+    const sideRuns: (typeof run)[] = [];
+    for (let i = 0; i < n; i++) {
+      if (keep[i]) run.push(pts[i]);
+      else if (run.length) {
+        sideRuns.push(run);
+        run = [];
+      }
+    }
+    if (run.length) {
+      // Join up across the start line if the line is unbroken there.
+      if (keep[0] && sideRuns.length && keep[n - 1]) sideRuns[0] = [...run, ...sideRuns[0]];
+      else sideRuns.push(run);
+    }
+    runs.push(...sideRuns.filter((r) => r.length > 2));
+  }
+  return runs;
+}
+
+/** Padded bumpers: blue and white blocks on a shadow. */
+function drawBarriers(ctx: CanvasRenderingContext2D, runs: { x: number; y: number }[][], W: number) {
+  const path = (dx = 0, dy = 0) => {
+    ctx.beginPath();
+    for (const r of runs) {
+      r.forEach((p, k) => (k === 0 ? ctx.moveTo(p.x + dx, p.y + dy) : ctx.lineTo(p.x + dx, p.y + dy)));
+    }
+  };
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  path(1.5, 2);
+  ctx.strokeStyle = "rgba(0,0,0,0.3)";
+  ctx.lineWidth = W * 0.11;
+  ctx.stroke();
+  path();
+  ctx.lineWidth = W * 0.1;
+  ctx.strokeStyle = "#f2f2f6";
+  ctx.stroke();
+  ctx.lineCap = "butt";
+  ctx.setLineDash([W * 0.3, W * 0.3]);
+  ctx.strokeStyle = "#2f6bff";
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Sheen along the top of the padding
+  ctx.lineWidth = Math.max(0.8, W * 0.022);
+  ctx.strokeStyle = "rgba(255,255,255,0.45)";
+  path(-W * 0.015, -W * 0.015);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPond(ctx: CanvasRenderingContext2D, p: NonNullable<Scenery["pond"]>, now: number, theme: RaceTheme) {
+  if (theme === "city") return drawFountain(ctx, p, now);
   const blob = (r: number) => {
     ctx.beginPath();
     for (let k = 0; k <= 24; k++) {
@@ -1239,15 +1503,42 @@ function drawPond(ctx: CanvasRenderingContext2D, p: NonNullable<Scenery["pond"]>
     }
     ctx.closePath();
   };
-  ctx.fillStyle = "#c9b27a"; // sandy shore
+  ctx.fillStyle = theme === "snow" ? "#ffffff" : theme === "desert" ? "#7fae4a" : "#c9b27a"; // shore
   blob(p.r * 1.12);
   ctx.fill();
+  if (theme === "snow") {
+    // Frozen: pale ice with cracks and a sheen
+    const ice = ctx.createRadialGradient(p.x - p.r * 0.3, p.y - p.r * 0.3, 0, p.x, p.y, p.r * 1.3);
+    ice.addColorStop(0, "#e9f6ff");
+    ice.addColorStop(1, "#9fcde8");
+    ctx.fillStyle = ice;
+    blob(p.r);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.85)";
+    ctx.lineWidth = 1;
+    for (let k = 0; k < 4; k++) {
+      const a = k * 1.7 + p.x;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + Math.cos(a) * p.r * 0.5, p.y + Math.sin(a) * p.r * 0.35);
+      ctx.lineTo(p.x + Math.cos(a + 0.3) * p.r * 0.95, p.y + Math.sin(a + 0.3) * p.r * 0.6);
+      ctx.stroke();
+    }
+    return;
+  }
   const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 1.2);
-  g.addColorStop(0, "#1f5f86");
-  g.addColorStop(1, "#3a8fb5");
+  g.addColorStop(0, theme === "desert" ? "#1f8a8f" : "#1f5f86");
+  g.addColorStop(1, theme === "desert" ? "#3fbab0" : "#3a8fb5");
   ctx.fillStyle = g;
   blob(p.r);
   ctx.fill();
+  if (theme === "desert") {
+    // Palms round the oasis
+    for (let k = 0; k < 3; k++) {
+      const a = k * 2.1 + 0.6;
+      drawPalm(ctx, p.x + Math.cos(a) * p.r * 1.3, p.y + Math.sin(a) * p.r * 0.95, p.r * 0.45, now + k * 400);
+    }
+  }
   // Ripples spreading out, and a lily pad or two
   for (let k = 0; k < 2; k++) {
     const ph = (now / 2600 + k * 0.5) % 1;
@@ -1270,6 +1561,66 @@ function drawPond(ctx: CanvasRenderingContext2D, p: NonNullable<Scenery["pond"]>
   }
 }
 
+function drawPalm(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, now: number) {
+  const sway = Math.sin(now / 900) * 0.08;
+  ctx.fillStyle = "rgba(0,0,0,0.2)";
+  ctx.beginPath();
+  ctx.arc(x + r * 0.3, y + r * 0.35, r * 0.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineCap = "round";
+  for (let k = 0; k < 7; k++) {
+    const a = (k / 7) * Math.PI * 2 + sway;
+    ctx.strokeStyle = k % 2 ? "#4c9a3f" : "#3a7d34";
+    ctx.lineWidth = r * 0.22;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + Math.cos(a + 0.2) * r * 0.6, y + Math.sin(a + 0.2) * r * 0.6, x + Math.cos(a) * r, y + Math.sin(a) * r);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#8a5a2b";
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.14, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+/** City: a round plaza with a fountain playing. */
+function drawFountain(ctx: CanvasRenderingContext2D, p: NonNullable<Scenery["pond"]>, now: number) {
+  const r = p.r;
+  ctx.fillStyle = "#8f929c";
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 1.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(0,0,0,0.15)";
+  ctx.lineWidth = 1;
+  for (let k = 1; k < 4; k++) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r * 0.3 * k + r * 0.15, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#d9dbe2";
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 0.75, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#3a8fd0";
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 0.66, 0, Math.PI * 2);
+  ctx.fill();
+  // Spray: droplets arcing out from the middle and falling back
+  ctx.fillStyle = "rgba(235,248,255,0.9)";
+  for (let k = 0; k < 14; k++) {
+    const ph = ((now / 900 + k / 14) % 1 + 1) % 1;
+    const a = (k / 14) * Math.PI * 2;
+    const d = ph * r * 0.55;
+    ctx.beginPath();
+    ctx.arc(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, Math.max(0.8, r * 0.05 * (1 - ph * 0.5)), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r * 0.12, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 /** A trackside advertising board on two legs, facing the road. */
 function drawBoard(ctx: CanvasRenderingContext2D, b: Scenery["boards"][number], W: number) {
   ctx.save();
@@ -1287,6 +1638,251 @@ function drawBoard(ctx: CanvasRenderingContext2D, b: Scenery["boards"][number], 
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(b.text, 0, d * 0.04);
+  ctx.restore();
+}
+
+function tuftColor(theme: RaceTheme) {
+  return theme === "city"
+    ? "rgba(0,0,0,0.18)"
+    : theme === "snow"
+      ? "rgba(255,255,255,0.9)"
+      : theme === "desert"
+        ? "rgba(120,80,40,0.35)"
+        : "rgba(0,0,0,0.12)";
+}
+
+/** Mowing stripes, paving slabs, snow sparkle or wind ripples in the sand. */
+function drawGroundTexture(ctx: CanvasRenderingContext2D, s: RaceState, a: Rect) {
+  const theme = s.track.theme;
+  if (theme === "grass") {
+    ctx.fillStyle = "rgba(255,255,255,0.025)";
+    const stripe = a.h / 12;
+    for (let i = 0; i < 12; i += 2) ctx.fillRect(a.x, a.y + i * stripe, a.w, stripe);
+  } else if (theme === "city") {
+    const g = s.track.width * 1.1;
+    ctx.strokeStyle = "rgba(0,0,0,0.16)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = a.x; x < a.x + a.w; x += g) {
+      ctx.moveTo(x, a.y);
+      ctx.lineTo(x, a.y + a.h);
+    }
+    for (let y = a.y; y < a.y + a.h; y += g) {
+      ctx.moveTo(a.x, y);
+      ctx.lineTo(a.x + a.w, y);
+    }
+    ctx.stroke();
+  } else if (theme === "snow") {
+    ctx.fillStyle = "rgba(150,175,205,0.18)";
+    for (let k = 0; k < 40; k++) {
+      ctx.beginPath();
+      ctx.ellipse(a.x + noise(k * 3.3) * a.w, a.y + noise(k * 7.1) * a.h, s.track.width * (0.6 + noise(k) * 0.8), s.track.width * 0.2, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (theme === "desert") {
+    ctx.strokeStyle = "rgba(140,95,45,0.22)";
+    ctx.lineWidth = 1.2;
+    for (let k = 0; k < 36; k++) {
+      const x = a.x + noise(k * 2.7) * a.w;
+      const y = a.y + noise(k * 5.9) * a.h;
+      const L = s.track.width * (0.8 + noise(k * 1.3));
+      ctx.beginPath();
+      ctx.moveTo(x - L, y);
+      ctx.quadraticCurveTo(x, y - L * 0.18, x + L, y);
+      ctx.stroke();
+    }
+  }
+}
+
+/** Runs of consecutive sample indices for which `keep` is true (joined across the wrap). */
+function sampleRuns(n: number, keep: (i: number) => boolean) {
+  const runs: number[][] = [];
+  let run: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (keep(i)) run.push(i);
+    else if (run.length) {
+      runs.push(run);
+      run = [];
+    }
+  }
+  if (run.length) {
+    if (keep(0) && runs.length && runs[0][0] === 0) runs[0] = [...run, ...runs[0]];
+    else runs.push(run);
+  }
+  return runs;
+}
+
+/**
+ * Tunnels: a roof (hill, building, snowy rock, mesa) over the underground
+ * stretch, dark portals where the road dives in, and any road that runs
+ * across the top redrawn over it.
+ */
+function drawTunnels(ctx: CanvasRenderingContext2D, s: RaceState) {
+  const t = s.track;
+  if (!t.tunnels.length) return;
+  const n = t.x.length;
+  const W = t.width;
+  const look = lookOf(s);
+  const covered = (i: number) => t.elev[i] <= -0.55;
+  const runs = sampleRuns(n, covered);
+  const trace = (run: number[]) => {
+    ctx.beginPath();
+    run.forEach((i, k) => (k === 0 ? ctx.moveTo(t.x[i], t.y[i]) : ctx.lineTo(t.x[i], t.y[i])));
+  };
+  ctx.save();
+  ctx.lineJoin = "round";
+  // Cuttings: the ramps down are darker, walled trenches
+  for (const run of sampleRuns(n, (i) => t.elev[i] < -0.02 && !covered(i))) {
+    trace(run);
+    ctx.lineCap = "butt";
+    ctx.strokeStyle = "rgba(0,0,0,0.35)";
+    ctx.lineWidth = W * 1.05;
+    ctx.stroke();
+  }
+  for (const run of runs) {
+    // Roof, a size bigger than the road, with a darker rim and a lighter top
+    ctx.lineCap = "round";
+    trace(run);
+    ctx.strokeStyle = "rgba(0,0,0,0.3)";
+    ctx.lineWidth = W * 2.05;
+    ctx.save();
+    ctx.translate(W * 0.12, W * 0.16);
+    ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = look.roofEdge;
+    ctx.lineWidth = W * 1.95;
+    ctx.stroke();
+    ctx.strokeStyle = look.roof;
+    ctx.lineWidth = W * 1.7;
+    ctx.stroke();
+    ctx.strokeStyle = look.roofTop;
+    ctx.lineWidth = W * 0.7;
+    ctx.globalAlpha = 0.45;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    if (t.theme === "city") {
+      // Concrete slab joints across the roof
+      ctx.strokeStyle = "rgba(0,0,0,0.25)";
+      ctx.lineWidth = 1;
+      for (let k = 0; k < run.length; k += 6) {
+        const i = run[k];
+        const nx = -t.dy[i] * W * 0.85;
+        const ny = t.dx[i] * W * 0.85;
+        ctx.beginPath();
+        ctx.moveTo(t.x[i] - nx, t.y[i] - ny);
+        ctx.lineTo(t.x[i] + nx, t.y[i] + ny);
+        ctx.stroke();
+      }
+    }
+    // Portals at each end: a dark mouth with a stone arch
+    for (const i of [run[0], run[run.length - 1]]) {
+      const ang = Math.atan2(t.dy[i], t.dx[i]);
+      ctx.save();
+      ctx.translate(t.x[i], t.y[i]);
+      ctx.rotate(ang);
+      ctx.fillStyle = "#0c0c10";
+      ctx.fillRect(-W * 0.12, -W * 0.55, W * 0.24, W * 1.1);
+      ctx.fillStyle = t.theme === "city" ? "#c9ccd4" : t.theme === "snow" ? "#8d99a8" : "#7a6a58";
+      ctx.fillRect(-W * 0.07, -W * 0.72, W * 0.14, W * 0.2);
+      ctx.fillRect(-W * 0.07, W * 0.52, W * 0.14, W * 0.2);
+      ctx.restore();
+    }
+  }
+  // Road that runs over the tunnel (where the crossing dives under)
+  const over = (i: number) => {
+    if (Math.abs(t.elev[i]) > 0.02) return false;
+    for (let j = 0; j < n; j += 2) if (covered(j) && Math.hypot(t.x[j] - t.x[i], t.y[j] - t.y[i]) < W * 1.3) return true;
+    return false;
+  };
+  for (const run of sampleRuns(n, over)) {
+    const ext = [(run[0] - 2 + n) % n, ...run, (run[run.length - 1] + 2) % n];
+    ctx.lineCap = "butt";
+    trace(ext);
+    const kerb = W * 0.16;
+    ctx.lineWidth = W + kerb * 2;
+    ctx.strokeStyle = "#f4f4f4";
+    ctx.stroke();
+    ctx.setLineDash([kerb * 1.6, kerb * 1.6]);
+    ctx.strokeStyle = "#e0303f";
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineWidth = W;
+    ctx.strokeStyle = "#e8e8ee";
+    ctx.stroke();
+    ctx.lineWidth = W * 0.9;
+    ctx.strokeStyle = look.asphalt;
+    ctx.stroke();
+    ctx.lineWidth = Math.max(1, W * 0.04);
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.setLineDash([W * 0.3, W * 0.35]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+/** Cars out of sight in a tunnel show as a glowing marker on the roof. */
+function drawTunnelMarkers(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
+  const L = carLength(s);
+  for (const car of s.cars) {
+    if (carElev(s, car) > -0.55) continue;
+    const pulse = 0.6 + 0.4 * Math.sin(now / 150 + car.index * 2);
+    ctx.save();
+    ctx.translate(car.x, car.y);
+    ctx.globalAlpha = 0.35 * pulse;
+    ctx.fillStyle = car.color;
+    ctx.beginPath();
+    ctx.arc(0, 0, L * 0.9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.rotate(car.heading);
+    ctx.fillStyle = car.color;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = Math.max(1, L * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(L * 0.5, 0);
+    ctx.lineTo(-L * 0.35, -L * 0.32);
+    ctx.lineTo(-L * 0.2, 0);
+    ctx.lineTo(-L * 0.35, L * 0.32);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/** Snowfall on snow circuits, blowing dust in the desert. */
+function drawWeather(ctx: CanvasRenderingContext2D, s: RaceState, now: number) {
+  const theme = s.track.theme;
+  if (theme !== "snow" && theme !== "desert") return;
+  const a = trackArea(s);
+  const t = now / 1000;
+  const wrap = (v: number, m: number) => ((v % m) + m) % m;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(a.x, a.y, a.w, a.h);
+  ctx.clip();
+  if (theme === "snow") {
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    for (let k = 0; k < 70; k++) {
+      const x = a.x + wrap(noise(k * 1.7) * a.w + t * 14 + Math.sin(t + k) * 8, a.w);
+      const y = a.y + wrap(noise(k * 3.1) * a.h + t * (30 + noise(k) * 25), a.h);
+      ctx.beginPath();
+      ctx.arc(x, y, 1 + noise(k * 9.1) * 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    ctx.strokeStyle = "rgba(255,235,195,0.3)";
+    ctx.lineWidth = 1;
+    for (let k = 0; k < 26; k++) {
+      const x = a.x + wrap(noise(k * 1.3) * a.w + t * (90 + noise(k) * 60), a.w + 40) - 20;
+      const y = a.y + noise(k * 4.7) * a.h + Math.sin(t + k) * 4;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x - 16, y + 1);
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 }
 

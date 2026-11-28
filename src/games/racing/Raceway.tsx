@@ -48,7 +48,7 @@ type Grip =
 const LEVER_TRAVEL = 0.45;
 
 /** Sideways swipe for full lock, in wheel radii (bigger = gentler steering). */
-const STEER_SWIPE = 1.8;
+const STEER_SWIPE = 1.3;
 
 const inRect = (r: Rect, x: number, y: number, pad: number) =>
   x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad;

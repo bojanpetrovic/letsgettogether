@@ -68,8 +68,17 @@ export function playBattleEvents(events: BattleEvent[]) {
         break;
       }
 
+      case "armor": // round pinging off the shield
+        sfx.tone({ freq: 1500, to: 900, dur: 0.08, vol: 0.1, type: "triangle" });
+        sfx.noise({ dur: 0.04, vol: 0.08, filter: "highpass", freq: 3000 });
+        break;
+
       case "pickup":
-        if (e.kind === "medkit") {
+        if (e.kind === "armor") {
+          [392, 587.33, 783.99].forEach((f, i) =>
+            sfx.tone({ freq: f, dur: 0.18, vol: 0.11, type: "sine", delay: i * 0.07 }),
+          );
+        } else if (e.kind === "medkit") {
           [523.25, 659.25, 783.99, 1046.5].forEach((f, i) =>
             sfx.tone({ freq: f, dur: 0.14, vol: 0.12, type: "triangle", delay: i * 0.06 }),
           );

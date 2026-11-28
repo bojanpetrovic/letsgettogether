@@ -6,6 +6,9 @@
 
 type Pt = [number, number];
 
+/** Where the race is: sets the scenery, colours and (on snow) the grip. */
+export type RaceTheme = "grass" | "city" | "snow" | "desert";
+
 export interface TrackDef {
   id: string;
   name: string;
@@ -13,6 +16,11 @@ export interface TrackDef {
   curve: (t: number) => Pt;
   /** Extra smoothing passes (rounds off cusps such as the heart's tip). */
   smooth?: number;
+  theme?: RaceTheme;
+  /** Covered stretches (through a hill, under buildings): [from, to] as fractions of the curve, 0–1. */
+  tunnels?: [number, number][];
+  /** Where the road crosses itself, one branch dives under in a tunnel (instead of going over a bridge). */
+  under?: boolean;
 }
 
 const { sin, cos, PI, sign, abs, pow } = Math;
@@ -167,10 +175,10 @@ export const TRACKS: TrackDef[] = [
       [0.5, 0.08],
       [0.88, 0.12],
       [0.9, 0.42],
-      [0.62, 0.46],
-      [0.4, 0.5],
-      [0.42, 0.62],
-      [0.75, 0.62],
+      [0.62, 0.43],
+      [0.34, 0.48],
+      [0.38, 0.67],
+      [0.75, 0.66],
       [0.9, 0.72],
       [0.85, 0.9],
       [0.5, 0.93],
@@ -182,6 +190,7 @@ export const TRACKS: TrackDef[] = [
   {
     id: "streets",
     name: "City Streets",
+    theme: "city",
     // Right-angle corners round the blocks, with a chicane on the back straight.
     curve: rounded(
       [
@@ -252,7 +261,7 @@ export const TRACKS: TrackDef[] = [
         [0.5, 0.58],
         [0.1, 0.58],
       ],
-      0.09,
+      0.13,
     ),
   },
   {
@@ -273,8 +282,8 @@ export const TRACKS: TrackDef[] = [
       [0.75, 0.9],
       [0.5, 0.82],
       [0.3, 0.9],
-      [0.1, 0.8],
-      [0.2, 0.62],
+      [0.1, 0.84],
+      [0.14, 0.66],
       [0.08, 0.45],
     ]),
     smooth: 1,
@@ -285,6 +294,121 @@ export const TRACKS: TrackDef[] = [
     // The road curls back inside itself and crosses over on a bridge.
     curve: polar((t) => 0.45 + 0.85 * cos(t)),
     smooth: 1,
+  },
+  {
+    id: "downtown",
+    name: "Downtown",
+    theme: "city",
+    // Round the blocks, over a flyover, and through an underpass beneath the towers.
+    curve: rounded(
+      [
+        [0.08, 0.08],
+        [0.7, 0.08],
+        [0.7, 0.68],
+        [0.3, 0.68],
+        [0.3, 0.3],
+        [0.92, 0.3],
+        [0.92, 0.92],
+        [0.08, 0.92],
+      ],
+      0.1,
+    ),
+    tunnels: [[0.7, 0.8]],
+  },
+  {
+    id: "mountain",
+    name: "Mountain Pass",
+    theme: "snow",
+    // Hairpins down the slope, then back up through a tunnel in the mountain.
+    curve: rounded(
+      [
+        [0.08, 0.08],
+        [0.92, 0.08],
+        [0.92, 0.3],
+        [0.35, 0.3],
+        [0.35, 0.52],
+        [0.92, 0.52],
+        [0.92, 0.92],
+        [0.08, 0.92],
+      ],
+      0.1,
+    ),
+    tunnels: [[0.82, 0.95]],
+  },
+  {
+    id: "frozen",
+    name: "Frozen Lake",
+    theme: "snow",
+    // A figure 8 on the ice: the crossing dives under in a tunnel.
+    curve: (t) => [sin(t), 0.62 * sin(2 * t)],
+    under: true,
+  },
+  {
+    id: "canyon",
+    name: "Canyon Run",
+    theme: "desert",
+    // Through the canyon: one tunnel under the road, another through a mesa.
+    curve: spline([
+      [0.1, 0.3],
+      [0.22, 0.12],
+      [0.5, 0.08],
+      [0.9, 0.2],
+      [0.88, 0.5],
+      [0.5, 0.6],
+      [0.18, 0.72],
+      [0.22, 0.92],
+      [0.6, 0.94],
+      [0.85, 0.78],
+      [0.62, 0.45],
+      [0.3, 0.38],
+    ]),
+    smooth: 2,
+    under: true,
+    tunnels: [[0.1, 0.18]],
+  },
+  {
+    id: "oasis",
+    name: "Oasis",
+    theme: "desert",
+    // Sweeping round the oasis, with a tunnel through the big dune.
+    curve: spline([
+      [0.1, 0.3],
+      [0.3, 0.1],
+      [0.6, 0.15],
+      [0.9, 0.1],
+      [0.88, 0.4],
+      [0.8, 0.57],
+      [0.9, 0.72],
+      [0.75, 0.92],
+      [0.4, 0.85],
+      [0.15, 0.92],
+      [0.08, 0.6],
+    ]),
+    smooth: 2,
+    tunnels: [[0.55, 0.68]],
+  },
+  {
+    id: "underpass",
+    name: "Underpass",
+    // A lopsided figure 8 where the crossing goes underground.
+    curve: spline([
+      [0.8, 0.9],
+      [0.4, 0.92],
+      [0.15, 0.8],
+      [0.2, 0.6],
+      [0.45, 0.5],
+      [0.65, 0.35],
+      [0.7, 0.15],
+      [0.45, 0.08],
+      [0.25, 0.2],
+      [0.3, 0.38],
+      [0.5, 0.5],
+      [0.75, 0.62],
+      [0.9, 0.75],
+    ]),
+    smooth: 2,
+    under: true,
+    tunnels: [[0.0, 0.06]],
   },
 ];
 
@@ -328,12 +452,16 @@ export interface Track {
   /** A clear patch of grass away from the road (for the start lights). */
   infield: { x: number; y: number };
   /**
-   * Height of the road at each sample, 0 (ground) … 1 (on a bridge). Where
-   * the road crosses itself one branch rises over the other on a bridge.
+   * Height of the road at each sample: 0 ground, up to 1 on a bridge, down
+   * to -1 in a tunnel. Where the road crosses itself one branch rises over
+   * the other on a bridge (or dives under it in a tunnel).
    */
   elev: number[];
   /** Sample ranges [from, to] (inclusive, may wrap) that are raised. */
   bridges: { from: number; to: number }[];
+  /** Sample ranges (inclusive, may wrap) that go underground, ramps included. */
+  tunnels: { from: number; to: number }[];
+  theme: RaceTheme;
 }
 
 const SAMPLES = 420;
@@ -365,6 +493,8 @@ export function buildTrack(
   const step = length / SAMPLES;
   let x: number[] = [];
   let y: number[] = [];
+  /** Where each sample was on the original curve (0–1), for placing tunnels. */
+  let u: number[] = [];
   let j = 0;
   for (let k = 0; k < SAMPLES; k++) {
     const d = k * step;
@@ -372,6 +502,7 @@ export function buildTrack(
     const f = (d - cum[j]) / (cum[j + 1] - cum[j] || 1);
     x.push(px[j] + (px[(j + 1) % n] - px[j]) * f);
     y.push(py[j] + (py[(j + 1) % n] - py[j]) * f);
+    u.push((j + f) / n);
   }
 
   // Start/finish on the straightest bit (least turning over the next
@@ -408,6 +539,7 @@ export function buildTrack(
   }
   x = [...x.slice(best), ...x.slice(0, best)];
   y = [...y.slice(best), ...y.slice(0, best)];
+  u = [...u.slice(best), ...u.slice(0, best)];
 
   const dx: number[] = [];
   const dy: number[] = [];
@@ -418,15 +550,45 @@ export function buildTrack(
     dx.push((x[b] - x[a]) / l);
     dy.push((y[b] - y[a]) / l);
   }
-  const { elev, bridges } = bridgesFor(x, y, step, width);
-  return { x, y, dx, dy, step, length, width, infield: emptiestSpot(x, y, area), elev, bridges };
+  const { elev, bridges, tunnels } = bridgesFor(x, y, step, width, def.under ?? false);
+  // Covered stretches: dip down a ramp, along underground, and back up.
+  const ramp = Math.ceil((width * 1.4) / step);
+  const nearStart = (i: number) => i < Math.ceil((width * 4) / step) || i > SAMPLES - ramp - 2;
+  for (const [a, b] of def.tunnels ?? []) {
+    const inside = u.map((v, i) => !nearStart(i) && (a <= b ? v >= a && v <= b : v >= a || v <= b));
+    const first = inside.indexOf(true);
+    const last = inside.lastIndexOf(true);
+    if (first < 0) continue;
+    for (let i = first - ramp; i <= last + ramp; i++) {
+      const k = (i + SAMPLES) % SAMPLES;
+      const out = i < first ? first - i : i > last ? i - last : 0;
+      const depth = out === 0 ? 1 : 1 - smooth(out / ramp);
+      elev[k] = Math.min(elev[k], -depth);
+    }
+    tunnels.push({ from: (first - ramp + SAMPLES) % SAMPLES, to: (last + ramp) % SAMPLES });
+  }
+  return {
+    x,
+    y,
+    dx,
+    dy,
+    step,
+    length,
+    width,
+    infield: emptiestSpot(x, y, area),
+    elev,
+    bridges,
+    tunnels,
+    theme: def.theme ?? "grass",
+  };
 }
 
 /**
  * Find where the road crosses itself and lift one branch over the other:
  * flat on top across the crossing, with a ramp up and down either side.
+ * With `under`, the other branch dives into a tunnel instead.
  */
-function bridgesFor(x: number[], y: number[], step: number, width: number) {
+function bridgesFor(x: number[], y: number[], step: number, width: number, under: boolean) {
   const n = x.length;
   const arc = (i: number, j: number) => Math.min(Math.abs(i - j), n - Math.abs(i - j)) * step;
   const cross = (i: number, j: number) => {
@@ -451,20 +613,22 @@ function bridgesFor(x: number[], y: number[], step: number, width: number) {
   const reach = flat + ramp;
   const elev = new Array<number>(n).fill(0);
   const bridges: { from: number; to: number }[] = [];
+  const tunnels: { from: number; to: number }[] = [];
   const passes = crossings.flat();
   for (const [i, j] of crossings) {
-    // Raise whichever branch keeps its ramps clear of every other crossing.
+    // Move whichever branch keeps its ramps clear of every other crossing.
     const clear = (c: number) => passes.every((p) => p === i || p === j || arc(c, p) > reach * step);
     const top = clear(j) || !clear(i) ? j : i;
+    const sign = under ? -1 : 1;
     for (let k = -reach; k <= reach; k++) {
       const idx = (top + k + n) % n;
       const off = Math.abs(k);
       const h = off <= flat ? 1 : 1 - smooth((off - flat) / ramp);
-      elev[idx] = Math.max(elev[idx], h);
+      elev[idx] = under ? Math.min(elev[idx], -h) : Math.max(elev[idx], h);
     }
-    bridges.push({ from: (top - reach + n) % n, to: (top + reach) % n });
+    (sign > 0 ? bridges : tunnels).push({ from: (top - reach + n) % n, to: (top + reach) % n });
   }
-  return { elev, bridges };
+  return { elev, bridges, tunnels };
 }
 
 const smooth = (t: number) => t * t * (3 - 2 * t);

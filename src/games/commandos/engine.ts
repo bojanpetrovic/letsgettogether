@@ -10,8 +10,10 @@
  * watchtower shoots straight over it. Jump over low cover and down drops;
  * duck to take full cover behind it or in a trench.
  *
- * The sniper is aimed gently (the scope shows where the shot will go) and
- * fires when you let go of the aim stick. Lava burns anyone standing in it.
+ * The sniper is aimed with a crosshair you move freely (direction and
+ * distance) up to whatever blocks the shot; letting go fires at it. A
+ * shield pickup soaks up most of the damage you take until it's used up.
+ * Lava burns anyone standing in it.
  */
 
 import { buildMap, COLS, MAPS, ROWS, type Spawn, type Theme, type Tile } from "./maps";
@@ -19,6 +21,8 @@ import { buildMap, COLS, MAPS, ROWS, type Spawn, type Theme, type Tile } from ".
 export interface BattleConfig {
   mapId: string;
   lives: number;
+  /** What both commandos start (and respawn) with. Pistol is the normal game. */
+  startWeapon?: WeaponId;
 }
 
 export const COMMANDOS = [
@@ -38,7 +42,7 @@ export interface Vec {
 export type WeaponId = "pistol" | "mg" | "shotgun" | "sniper" | "rocket" | "grenade";
 /** The order the weapon button cycles through. */
 export const WEAPON_ORDER: WeaponId[] = ["pistol", "mg", "shotgun", "sniper", "rocket", "grenade"];
-export type PickupKind = Exclude<WeaponId, "pistol"> | "medkit";
+export type PickupKind = Exclude<WeaponId, "pistol"> | "medkit" | "armor";
 
 interface WeaponDef {
   name: string;
@@ -67,6 +71,10 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
 };
 
 export const MEDKIT_HEAL = 50;
+/** Shield (armour): each pickup adds this much, up to MAX_ARMOR; it soaks up ARMOR_SOAK of each hit. */
+export const ARMOR_PICKUP = 60;
+export const MAX_ARMOR = 100;
+const ARMOR_SOAK = 0.7;
 export const MAX_ENERGY = 100;
 
 /* ------------------------------------------------------------------ */
@@ -107,6 +115,8 @@ export interface Soldier {
   out: boolean;
   /** Seconds towards the next lava burn. */
   burn: number;
+  /** Shield points: soak up most of each hit until they run out. */
+  armor: number;
 }
 
 export interface Controls {
@@ -115,8 +125,11 @@ export interface Controls {
   /** Aim stick, -1…1. */
   aim: Vec;
   aiming: boolean;
-  /** Set when the aim stick is released while holding bombs or the sniper. */
+  /** Set when the aim stick is released while holding bombs. */
   throwAt: Vec | null;
+  /** Sniper: the crosshair (tiles) while aiming, and where to fire when let go. */
+  target: Vec | null;
+  fireAt: Vec | null;
   /** One-shot taps from the UI: weapon button, double / triple tap on MOVE. */
   switchWeapon: boolean;
   jump: boolean;
@@ -204,7 +217,8 @@ export type BattleEvent =
   | { type: "duck"; down: boolean }
   | { type: "switch" }
   | { type: "covered" }
-  | { type: "burn" };
+  | { type: "burn" }
+  | { type: "armor" };
 
 export interface BattleState {
   /** Screen size (px); the world is COLS × ROWS tiles. */
@@ -273,8 +287,7 @@ const PICKUP_REACH = 0.55;
 /** Lava: damage every BURN_TICK seconds while standing in it (jump over it!). */
 const LAVA_DMG = 9;
 const BURN_TICK = 0.25;
-/** The sniper's aim swings smoothly towards the stick (1/s): a steady hand. */
-const SNIPER_STEADY = 9;
+
 /** Seconds after firing (or being hit) that a bush stops hiding you. */
 export const REVEAL_TIME = 0.8;
 
@@ -285,6 +298,7 @@ const PICKUP_WEIGHTS: [PickupKind, number][] = [
   ["rocket", 2],
   ["grenade", 3],
   ["medkit", 3],
+  ["armor", 2],
 ];
 
 /* ------------------------------------------------------------------ */
@@ -323,7 +337,7 @@ export function createBattle(config: BattleConfig, w: number, h: number): Battle
     night: def.night ?? false,
     crateHp: map.tiles.map((t) => (t === "c" ? CRATE_HP : 0)),
     spawns: map.spawns,
-    soldiers: [0, 1].map((i) => newSoldier(i, config.lives)),
+    soldiers: [0, 1].map((i) => newSoldier(i, config.lives, config.startWeapon ?? "pistol")),
     controls: [newControls(), newControls()],
     bullets: [],
     grenades: [],
@@ -354,7 +368,7 @@ export function createBattle(config: BattleConfig, w: number, h: number): Battle
   return s;
 }
 
-function newSoldier(index: number, lives: number): Soldier {
+function newSoldier(index: number, lives: number, weapon: WeaponId): Soldier {
   return {
     index,
     ...COMMANDOS[index],
@@ -369,8 +383,8 @@ function newSoldier(index: number, lives: number): Soldier {
     facing: 0,
     energy: MAX_ENERGY,
     lives,
-    weapon: "pistol",
-    ammo: Infinity,
+    weapon,
+    ammo: weapon === "pistol" ? Infinity : WEAPONS[weapon].ammo,
     cooldown: 0,
     down: 0,
     shield: 0,
@@ -379,6 +393,7 @@ function newSoldier(index: number, lives: number): Soldier {
     stride: 0,
     out: false,
     burn: 0,
+    armor: 0,
   };
 }
 
@@ -387,6 +402,8 @@ const newControls = (): Controls => ({
   aim: { x: 0, y: 0 },
   aiming: false,
   throwAt: null,
+  target: null,
+  fireAt: null,
   switchWeapon: false,
   jump: false,
   duck: false,
@@ -439,9 +456,42 @@ function boxBlocks(s: BattleState, p: Soldier, cx: number, cy: number): boolean 
   if (t === "#") return true;
   if (LOW_COVER.has(t) && p.air <= 0) return true;
   const diff = levelAt(s, cx + 0.5, cy + 0.5) - p.z;
-  const allow = t === "H" || tileAt(s, p.x, p.y) === "H" ? 1 : 0.5;
+  // A ladder lets you climb a whole level: onto it, or off it at either end
+  // for as long as you're still touching it (the centre can already be over
+  // the next tile before your height catches up).
+  const allow = t === "H" || touchesLadder(s, p) ? 1 : 0.5;
   if (Math.abs(diff) <= allow + 1e-6) return false;
   return !(p.air > 0 && diff < 0);
+}
+
+function touchesLadder(s: BattleState, p: Soldier) {
+  for (let cy = Math.floor(p.y - RADIUS); cy <= Math.floor(p.y + RADIUS); cy++) {
+    for (let cx = Math.floor(p.x - RADIUS); cx <= Math.floor(p.x + RADIUS); cx++) {
+      if (tileAt(s, cx + 0.5, cy + 0.5) === "H") return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * How far a shot from this soldier along `angle` can travel before
+ * something stops it (wall, tree trunk, or low cover at its level or above).
+ */
+export function lineOfFire(s: BattleState, p: Soldier, angle: number, range: number) {
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  const level = shotLevel(p.z);
+  let len = 0;
+  while (len < range) {
+    const px = p.x + dx * len;
+    const py = p.y + dy * len;
+    const t = tileAt(s, px, py);
+    const low = t === "c" || t === "s" || t === "x" || t === "o";
+    if (t === "#" || (low && len > 0.4 && level <= levelAt(s, px, py))) break;
+    if (t === "Y" && Math.hypot(px - Math.floor(px) - 0.5, py - Math.floor(py) - 0.5) < 0.3) break;
+    len += 0.05;
+  }
+  return Math.min(len, range);
 }
 
 /** Is there a wall (or the map edge) between two points? */
@@ -489,6 +539,7 @@ export function step(s: BattleState, dt: number) {
       const c = s.controls[p.index];
       if (Math.hypot(c.aim.x, c.aim.y) > AIM_DEADZONE) p.facing = Math.atan2(c.aim.y, c.aim.x);
       c.throwAt = null;
+      c.fireAt = null;
       c.jump = false;
       c.duck = false;
       if (c.switchWeapon) switchWeapon(s, p);
@@ -538,6 +589,7 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
     p.down -= dt;
     if (p.down <= 0 && s.phase === "fight") respawn(s, p);
     c.throwAt = null;
+    c.fireAt = null;
     c.jump = c.duck = c.switchWeapon = false;
     return;
   }
@@ -628,20 +680,18 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
   // Aim + fire
   const aimMag = Math.hypot(c.aim.x, c.aim.y);
   const sniper = p.weapon === "sniper";
-  // The sniper fires when you let go, along the aim you were holding
-  // (before anything else can turn the soldier). Let go with the stick back
-  // in the middle to hold fire.
-  if (sniper && c.throwAt) {
-    if (Math.hypot(c.throwAt.x, c.throwAt.y) > AIM_DEADZONE && p.cooldown <= 0) fire(s, p);
-    c.throwAt = null;
+  // The sniper fires at the crosshair when you let go (before anything
+  // else can turn the soldier), and faces the crosshair while aiming.
+  if (sniper && c.fireAt) {
+    if (p.cooldown <= 0) {
+      p.facing = Math.atan2(c.fireAt.y - p.y, c.fireAt.x - p.x);
+      fire(s, p);
+    }
+    c.fireAt = null;
   }
-  if (aimMag > AIM_DEADZONE) {
-    const want = Math.atan2(c.aim.y, c.aim.x);
-    if (sniper) {
-      const d = Math.atan2(Math.sin(want - p.facing), Math.cos(want - p.facing));
-      p.facing += d * Math.min(1, SNIPER_STEADY * dt);
-    } else p.facing = want;
-  } else if (mag > 0.2 && !(sniper && c.aiming)) p.facing = Math.atan2(my, mx);
+  if (sniper && c.target) p.facing = Math.atan2(c.target.y - p.y, c.target.x - p.x);
+  else if (aimMag > AIM_DEADZONE) p.facing = Math.atan2(c.aim.y, c.aim.x);
+  else if (mag > 0.2 && !(sniper && c.aiming)) p.facing = Math.atan2(my, mx);
 
   if (p.weapon === "grenade") {
     if (c.throwAt) {
@@ -1019,6 +1069,15 @@ function igniteBarrel(s: BattleState, cx: number, cy: number, owner: number, del
 
 function hurt(s: BattleState, p: Soldier, dmg: number, from: number) {
   if (p.shield > 0 || p.down > 0 || p.out || s.phase !== "fight") return;
+  if (p.armor > 0) {
+    // The shield takes most of the hit until it's worn through.
+    const soak = Math.min(p.armor, dmg * ARMOR_SOAK);
+    p.armor -= soak;
+    dmg -= soak;
+    s.events.push({ type: "armor" });
+    sparks(s, p.x, p.y, "#7dd3ff", 4);
+    if (p.armor <= 0) say(s, p.index, "Shield gone!", "#7dd3ff");
+  }
   p.energy -= dmg;
   p.hitAt = s.time;
   s.events.push({ type: "hit", player: p.index });
@@ -1072,10 +1131,12 @@ function respawn(s: BattleState, p: Soldier) {
   p.air = 0;
   p.duck = false;
   p.energy = MAX_ENERGY;
-  // Everything you'd collected is lost.
-  p.weapon = "pistol";
-  p.ammo = Infinity;
+  // Everything you'd collected is lost (you get your starting weapon back).
+  const start = s.config.startWeapon ?? "pistol";
+  p.weapon = start;
+  p.ammo = start === "pistol" ? Infinity : WEAPONS[start].ammo;
   p.bag = {};
+  p.armor = 0;
   p.cooldown = 0;
   p.shield = SHIELD_TIME;
   p.down = 0;
@@ -1150,6 +1211,7 @@ const PICKUP_NAME: Record<PickupKind, string> = {
   rocket: "ROCKETS",
   grenade: "BOMBS",
   medkit: `+${MEDKIT_HEAL} ENERGY`,
+  armor: "SHIELD",
 };
 
 function collectPickups(s: BattleState) {
@@ -1157,7 +1219,11 @@ function collectPickups(s: BattleState) {
     for (const p of s.soldiers) {
       if (p.down > 0 || p.out) continue;
       if (Math.hypot(p.x - k.x, p.y - k.y) > PICKUP_REACH) continue;
-      if (k.kind === "medkit") {
+      if (k.kind === "armor") {
+        if (p.armor >= MAX_ARMOR) continue; // already fully shielded
+        p.armor = Math.min(MAX_ARMOR, p.armor + ARMOR_PICKUP);
+        say(s, p.index, PICKUP_NAME.armor, "#7dd3ff");
+      } else if (k.kind === "medkit") {
         if (p.energy >= MAX_ENERGY) continue; // leave it for later
         p.energy = Math.min(MAX_ENERGY, p.energy + MEDKIT_HEAL);
         say(s, p.index, PICKUP_NAME.medkit, "#7dff6b");
