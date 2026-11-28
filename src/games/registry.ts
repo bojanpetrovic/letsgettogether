@@ -65,4 +65,11 @@ export const GAMES: GameInfo[] = [
     players: "2–4 players, together",
     colors: ["#ff4d6d", "#c62828", "#ffd23d", "#3d9bff"],
   },
+  {
+    slug: "silo-strike",
+    title: "Silo Strike",
+    tagline: "Aim, fire, shoot their missiles down. Last silo standing.",
+    players: "2–4 players",
+    colors: ["#ff4d6d", "#ffd23d", "#16203a", "#3d9bff"],
+  },
 ];
