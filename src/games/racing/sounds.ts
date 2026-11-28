@@ -30,6 +30,11 @@ export function playRaceEvents(events: RaceEvent[]) {
         sfx.noise({ dur: 0.08, vol: 0.15 + 0.25 * e.power, filter: "lowpass", freq: 1500 });
         break;
 
+      case "barrier": // soft rubbery boing off a padded bumper
+        sfx.tone({ freq: 260, to: 170, dur: 0.12, vol: 0.08 + 0.12 * e.power, type: "triangle" });
+        sfx.noise({ dur: 0.05, vol: 0.06 + 0.08 * e.power, filter: "lowpass", freq: 700 });
+        break;
+
       case "wall":
         sfx.noise({ dur: 0.1, vol: 0.2, filter: "lowpass", freq: 900 });
         break;

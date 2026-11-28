@@ -137,9 +137,11 @@ function Game({
       const { x, y } = point(e);
       // Slide: the rod moves exactly with the finger.
       setRod(s, g.rod, g.startOffset + (x - g.startX) / view(s).k);
-      // Roll: towards the opponent swings the feet forward.
+      // Roll, like a real handle in your palm: your finger turns the top of
+      // the rod, so the feet at the bottom swing the opposite way. Pull the
+      // finger back towards you to kick forwards.
       const fwd = forward(s.rods[g.rod].team);
-      turnRod(s, g.rod, ((y - g.y) * fwd) / PX_PER_RADIAN);
+      turnRod(s, g.rod, -((y - g.y) * fwd) / PX_PER_RADIAN);
       g.x = x;
       g.y = y;
     };

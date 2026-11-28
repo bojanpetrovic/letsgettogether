@@ -38,9 +38,11 @@ export function Foosball() {
             <b className="text-white">Slide</b> it sideways: the men move exactly with your finger.
           </li>
           <li>
-            <b className="text-white">Roll</b> it by moving your finger towards or away from your opponent, like
-            rolling the handle in your palm. The rod turns exactly as much as you move: a small roll tips the
-            men, a fast swipe swings them hard through the ball. How hard the ball goes depends on how fast the
+            <b className="text-white">Roll</b> it like a real handle in your palm: your finger turns the top of
+            the rod, so the men&apos;s feet swing the <b className="text-white">opposite</b> way.{" "}
+            <b className="text-white">Pull back towards you to kick forwards</b>; push away to lift the feet
+            back. The rod turns exactly as much as you move: a small roll tips the men, a fast swipe swings
+            them hard through the ball. How hard the ball goes depends on how fast the
             foot is moving when it meets it.
           </li>
           <li>

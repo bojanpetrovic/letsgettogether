@@ -5,8 +5,11 @@ import { GameShell } from "@/components/GameShell";
 import {
   COMMANDOS,
   createBattle,
+  lineOfFire,
   resizeBattle,
   step,
+  view,
+  WEAPONS,
   zoneHeight,
   type BattleConfig,
   type BattleState,
@@ -44,6 +47,9 @@ interface Grip {
   /** When the finger went down and how far it has wandered (tap detection). */
   t0: number;
   travel: number;
+  /** Last finger position (for the sniper crosshair's trackpad moves). */
+  lx: number;
+  ly: number;
 }
 
 /** A quick touch on MOVE that barely moved counts as a tap. */
@@ -51,6 +57,19 @@ const TAP_TIME = 250;
 const TAP_GAP = 330;
 /** After a double tap, how long to wait for a third (duck) before jumping. */
 const THIRD_TAP_WAIT = 220;
+
+/**
+ * Sniper aiming: the aim stick drives a crosshair on the battlefield like a
+ * trackpad (it moves SNIPER_GAIN × as far as your thumb, the same way on the
+ * screen), so you pick direction and distance freely. It can't go past what
+ * would stop the shot. Let go to fire at it; drag it back onto yourself
+ * first to hold fire.
+ */
+const SNIPER_GAIN = 1.6;
+/** Where the crosshair appears when you start aiming (tiles ahead). */
+const SNIPER_START = 4;
+/** Let go with the crosshair this close to yourself (tiles) to hold fire. */
+const SNIPER_CANCEL = 1;
 
 function Battle({
   config,
@@ -83,6 +102,16 @@ function Battle({
     let last = performance.now();
     let reported = false;
     const grips = new Map<number, Grip>();
+    // Sniper crosshair per player (tiles), while the aim stick is held.
+    const crosshair: ({ x: number; y: number } | null)[] = [null, null];
+    /** Keep the crosshair on the map, in range, and short of anything that would stop the shot. */
+    const clampCrosshair = (s: BattleState, i: number, q: { x: number; y: number }) => {
+      const p = s.soldiers[i];
+      const a = Math.atan2(q.y - p.y, q.x - p.x);
+      const reach = lineOfFire(s, p, a, WEAPONS.sniper.range * (p.z >= 0.75 ? 1.3 : 1));
+      const d = Math.min(Math.hypot(q.x - p.x, q.y - p.y), reach);
+      return { x: p.x + Math.cos(a) * d, y: p.y + Math.sin(a) * d };
+    };
     // Taps in a row on each player's MOVE stick: 2 = jump, 3 = duck. A
     // double tap only jumps once it's clear no third tap is coming (or the
     // second touch turns into a hold or a drag), so ducking never hops first.
@@ -160,7 +189,14 @@ function Battle({
           state.controls[player].duck = true;
         }
       }
-      grips.set(e.pointerId, { player, stick, view: { ox: x, oy: y, kx: x, ky: y }, t0: now, travel: 0 });
+      if (stick === "aim" && state.soldiers[player].weapon === "sniper") {
+        const p = state.soldiers[player];
+        crosshair[player] = clampCrosshair(state, player, {
+          x: p.x + Math.cos(p.facing) * SNIPER_START,
+          y: p.y + Math.sin(p.facing) * SNIPER_START,
+        });
+      }
+      grips.set(e.pointerId, { player, stick, view: { ox: x, oy: y, kx: x, ky: y }, t0: now, travel: 0, lx: x, ly: y });
     };
     const onMove = (e: PointerEvent) => {
       const g = grips.get(e.pointerId);
@@ -168,6 +204,17 @@ function Battle({
       const { x, y } = point(e);
       const R = stickRadius(state);
       g.travel = Math.max(g.travel, Math.hypot(x - g.view.ox, y - g.view.oy));
+      const ch = crosshair[g.player];
+      if (g.stick === "aim" && ch) {
+        // Trackpad: the crosshair follows the thumb's movement.
+        const tile = view(state).tile;
+        crosshair[g.player] = clampCrosshair(state, g.player, {
+          x: ch.x + ((x - g.lx) * SNIPER_GAIN) / tile,
+          y: ch.y + ((y - g.ly) * SNIPER_GAIN) / tile,
+        });
+      }
+      g.lx = x;
+      g.ly = y;
       // Double tap then drag: a running jump, straight away.
       if (g.stick === "move" && taps[g.player].jumpAt === Infinity && g.travel > R * 0.35) jumpNow(g.player);
       let dx = x - g.view.ox;
@@ -203,8 +250,16 @@ function Battle({
       }
       // Bombs are thrown, and the sniper fires, when you let go of the aim stick.
       const weapon = state.soldiers[g.player].weapon;
-      if (g.stick === "aim" && (weapon === "grenade" || weapon === "sniper") && e.type === "pointerup") {
+      if (g.stick === "aim" && weapon === "grenade" && e.type === "pointerup") {
         state.controls[g.player].throwAt = stickValue(state, g.view);
+      }
+      if (g.stick === "aim" && crosshair[g.player]) {
+        // Fire at the crosshair, unless it was dragged back onto yourself.
+        const ch = crosshair[g.player]!;
+        const p = state.soldiers[g.player];
+        const aimed = e.type === "pointerup" && Math.hypot(ch.x - p.x, ch.y - p.y) > SNIPER_CANCEL;
+        if (aimed && p.weapon === "sniper") state.controls[g.player].fireAt = ch;
+        crosshair[g.player] = null;
       }
     };
     const block = (ev: Event) => ev.preventDefault();
@@ -238,6 +293,9 @@ function Battle({
         c.move = mv ? stickValue(s, mv) : { x: 0, y: 0 };
         c.aim = am ? stickValue(s, am) : { x: 0, y: 0 };
         c.aiming = am !== null;
+        const ch = crosshair[i];
+        if (ch && s.soldiers[i].weapon !== "sniper") crosshair[i] = null; // switched weapon mid-aim
+        c.target = crosshair[i] ? clampCrosshair(s, i, crosshair[i]!) : null;
       }
     };
 

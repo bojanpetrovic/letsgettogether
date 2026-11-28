@@ -4,16 +4,28 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { InfoCard, Label, OptionGroup, SetupScreen } from "@/components/SetupUI";
 import { Battlefield } from "./Battlefield";
-import { COMMANDOS, type BattleConfig } from "./engine";
+import { COMMANDOS, type BattleConfig, type WeaponId } from "./engine";
 import { buildMap, COLS, MAPS, ROWS, type Tile } from "./maps";
 import { PALETTES } from "./themes";
 
 const LIVES_OPTIONS = [3, 5, 7] as const;
 
+/** Starting weapon: the normal game starts with the pistol; the rest are for practice or a themed match. */
+const START_WEAPONS: Record<string, WeaponId> = {
+  Pistol: "pistol",
+  "Machine gun": "mg",
+  Shotgun: "shotgun",
+  Sniper: "sniper",
+  Rockets: "rocket",
+  Bombs: "grenade",
+};
+const START_OPTIONS = Object.keys(START_WEAPONS);
+
 export function Commandos() {
   const router = useRouter();
   const [mapId, setMapId] = useState(MAPS[0].id);
   const [lives, setLives] = useState<(typeof LIVES_OPTIONS)[number]>(3);
+  const [start, setStart] = useState("Pistol");
   const [config, setConfig] = useState<BattleConfig | null>(null);
 
   if (config) {
@@ -32,7 +44,7 @@ export function Commandos() {
     <SetupScreen
       title="Commando Clash"
       intro="Two commandos, one battlefield. Grab weapons, use cover, climb the towers. Run out of energy and you lose a life; lose them all and it's over."
-      onStart={() => setConfig({ mapId, lives })}
+      onStart={() => setConfig({ mapId, lives, startWeapon: START_WEAPONS[start] })}
     >
       <section className="flex flex-col gap-3">
         <Label>Battlefield</Label>
@@ -61,6 +73,7 @@ export function Commandos() {
       </section>
 
       <OptionGroup label="Lives" options={LIVES_OPTIONS} value={lives} onChange={setLives} />
+      <OptionGroup label="Start with" options={START_OPTIONS} value={start} onChange={setStart} />
 
       <InfoCard title="Your controls">
         <ul className="flex flex-col gap-1.5">
@@ -70,13 +83,15 @@ export function Commandos() {
             you push, the further they fly.
           </li>
           <li>
-            <b className="text-white">Sniper:</b> aim gently and a scope zooms in on your line of fire;{" "}
-            <b className="text-white">let go to shoot</b>. Let the stick slide back to the middle first
-            to hold fire.
+            <b className="text-white">Sniper:</b> touch the aim side and a crosshair appears with a zoomed
+            scope. <b className="text-white">Slide your thumb to move it anywhere</b>, near or far (it
+            stops at walls and cover in the way). <b className="text-white">Let go to shoot</b>; drag it back
+            onto yourself first to hold fire.
           </li>
           <li>
             <b className="text-white">Pick up</b> weapons by walking over them: machine gun, shotgun,
-            sniper, rockets, bombs. White boxes are med kits.
+            sniper, rockets, bombs. White boxes are med kits. A <b className="text-white">blue shield</b>{" "}
+            soaks up most of the damage you take until it wears through.
           </li>
           <li>
             <b className="text-white">Double-tap MOVE</b> to jump: over crates, sandbags and rocks,

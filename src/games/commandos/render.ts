@@ -4,6 +4,7 @@ import {
   grenadePos,
   levelAt,
   shotLevel,
+  MAX_ARMOR,
   MAX_ENERGY,
   RADIUS,
   tileAt,
@@ -1383,62 +1384,15 @@ function drawFrame(ctx: CanvasRenderingContext2D, s: BattleState) {
 
 const SCOPE_R = 2.1;
 const SCOPE_ZOOM = 2.4;
-/** Where each soldier's scope is looking, eased between frames. */
-const scopeAt = new WeakMap<BattleState, ({ x: number; y: number } | null)[]>();
-
-/** How far the aim line runs before something stops the shot. */
-function shotReach(s: BattleState, p: Soldier, range: number) {
-  const dx = Math.cos(p.facing);
-  const dy = Math.sin(p.facing);
-  const level = shotLevel(p.z);
-  let len = 0;
-  while (len < range) {
-    const px = p.x + dx * len;
-    const py = p.y + dy * len;
-    const t = tileAt(s, px, py);
-    const low = t === "c" || t === "s" || t === "x" || t === "o";
-    if (t === "#" || (low && len > 0.4 && level <= levelAt(s, px, py))) break;
-    if (t === "Y" && Math.hypot(px - Math.floor(px) - 0.5, py - Math.floor(py) - 0.5) < 0.3) break;
-    len += 0.1;
-  }
-  return len;
-}
-
 /**
- * Holding the sniper's aim shows a magnified view through the scope, placed
- * on the line of fire: level with the enemy if they're in view (so you can
- * see how far off you are), otherwise where the shot would stop.
+ * Aiming the sniper shows a magnified view through the scope, centred on
+ * the crosshair you're moving (which stops short of anything that would
+ * block the shot).
  */
 function drawScope(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, now: number) {
-  let eased = scopeAt.get(s);
-  if (!eased) {
-    eased = [null, null];
-    scopeAt.set(s, eased);
-  }
   const c = s.controls[p.index];
-  const mag = Math.hypot(c.aim.x, c.aim.y);
-  if (p.weapon !== "sniper" || !c.aiming || mag < 0.15 || p.down > 0 || p.out || s.phase === "over") {
-    eased[p.index] = null;
-    return;
-  }
-  const dx = Math.cos(p.facing);
-  const dy = Math.sin(p.facing);
-  const range = WEAPONS.sniper.range * (shotLevel(p.z) >= 1 ? 1.3 : 1);
-  const reach = shotReach(s, p, range);
-  let along = Math.min(reach, 6);
-  const foe = s.soldiers[1 - p.index];
-  if (!foe.out && foe.down <= 0 && !concealed(s, foe)) {
-    const fx = foe.x - p.x;
-    const fy = foe.y - p.y;
-    const proj = fx * dx + fy * dy;
-    const off = Math.abs(fx * dy - fy * dx);
-    if (proj > 1 && proj < reach + 1 && off < 3) along = Math.min(proj, reach);
-  }
-  along = Math.max(along, SCOPE_R + 0.5); // never on top of the shooter
-  const want = { x: p.x + dx * along, y: p.y + dy * along };
-  const prev = eased[p.index];
-  const at = prev ? { x: prev.x + (want.x - prev.x) * 0.3, y: prev.y + (want.y - prev.y) * 0.3 } : want;
-  eased[p.index] = at;
+  if (p.weapon !== "sniper" || !c.target || p.down > 0 || p.out || s.phase === "over") return;
+  const at = c.target;
   const { x: cx, y: cy } = at;
   const R = SCOPE_R;
 
@@ -2025,6 +1979,27 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
   else if (p.shield > 0 && Math.floor(now / 90) % 2 === 0) ctx.globalAlpha = 0.45;
 
   ctx.scale(up, up);
+  if (p.armor > 0 && !hidden) {
+    // Shield: a blue force field, stronger the more is left
+    const k = p.armor / MAX_ARMOR;
+    const pulse = 0.5 + 0.5 * Math.sin(now / 220 + p.index);
+    ctx.save();
+    ctx.globalAlpha *= 0.25 + 0.35 * k;
+    const g = ctx.createRadialGradient(0, 0, R * 0.6, 0, 0, R * 1.65);
+    g.addColorStop(0, "rgba(79,141,255,0)");
+    g.addColorStop(1, "rgba(79,141,255,0.9)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 1.65, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.5 + 0.4 * pulse * k;
+    ctx.strokeStyle = "#9cc3ff";
+    ctx.lineWidth = 0.04;
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 1.6, 0, Math.PI * 2 * k);
+    ctx.stroke();
+    ctx.restore();
+  }
   // Shadow (longer when up a tower)
   ctx.fillStyle = "rgba(0,0,0,0.35)";
   ctx.beginPath();
@@ -2128,6 +2103,19 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
 function drawAimGuide(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier) {
   if (p.down > 0 || p.out || s.phase === "over") return;
   const c = s.controls[p.index];
+  if (p.weapon === "sniper" && c.target) {
+    // Laser to the crosshair (hidden while you're hiding in a bush)
+    if (concealed(s, p)) return;
+    const a = Math.atan2(c.target.y - p.y, c.target.x - p.x);
+    ctx.strokeStyle = "rgba(255,40,40,0.75)";
+    ctx.lineWidth = 0.03;
+    line(ctx, p.x + Math.cos(a) * 0.35, p.y + Math.sin(a) * 0.35, c.target.x, c.target.y);
+    ctx.fillStyle = "rgba(255,40,40,0.9)";
+    ctx.beginPath();
+    ctx.arc(c.target.x, c.target.y, 0.07, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
   const mag = Math.min(1, Math.hypot(c.aim.x, c.aim.y));
   if (!c.aiming || mag < 0.15 || concealed(s, p)) return;
   const dx = Math.cos(p.facing);
@@ -2305,6 +2293,7 @@ const PICKUP_COLOR: Record<PickupKind, string> = {
   rocket: "#ff6b6b",
   grenade: "#9be36b",
   medkit: "#ffffff",
+  armor: "#4f8dff",
 };
 
 function drawPickup(ctx: CanvasRenderingContext2D, k: Pickup, now: number) {
@@ -2349,6 +2338,21 @@ export function drawPickupIcon(ctx: CanvasRenderingContext2D, kind: PickupKind |
       ctx.fillStyle = "#e23b3b";
       ctx.fillRect(-0.04, -0.12, 0.08, 0.24);
       ctx.fillRect(-0.12, -0.04, 0.24, 0.08);
+      break;
+    case "armor":
+      // Shield emblem
+      ctx.beginPath();
+      ctx.moveTo(0, -0.2);
+      ctx.lineTo(0.17, -0.13);
+      ctx.lineTo(0.15, 0.04);
+      ctx.quadraticCurveTo(0.1, 0.16, 0, 0.21);
+      ctx.quadraticCurveTo(-0.1, 0.16, -0.15, 0.04);
+      ctx.lineTo(-0.17, -0.13);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.8)";
+      ctx.fillRect(-0.02, -0.12, 0.04, 0.24);
+      ctx.fillRect(-0.1, -0.04, 0.2, 0.04);
       break;
     case "pistol":
       ctx.fillRect(-0.16, -0.08, 0.3, 0.08);
@@ -2431,6 +2435,14 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, stic
     ctx.beginPath();
     ctx.roundRect(bx, by - fs * 0.28, Math.max(fs * 0.56, bw * e), fs * 0.56, fs * 0.28);
     ctx.fill();
+  }
+  if (p.armor > 0) {
+    // Shield: a blue bar just under the energy
+    const ay = by + fs * 0.42;
+    ctx.fillStyle = "rgba(79,141,255,0.2)";
+    ctx.fillRect(bx, ay, bw, fs * 0.2);
+    ctx.fillStyle = "#4f8dff";
+    ctx.fillRect(bx, ay, bw * (p.armor / MAX_ARMOR), fs * 0.2);
   }
 
   // Weapon button: what's in hand, plus everything carried (tap to switch).
