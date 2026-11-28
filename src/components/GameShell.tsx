@@ -7,6 +7,10 @@ import { useMuted } from "@/lib/sound";
 export interface Winner {
   name: string;
   color: string;
+  /** Replaces "<name> wins!" (e.g. for a draw). */
+  heading?: string;
+  /** A line under the heading, e.g. "on points, 34–28". */
+  detail?: string;
 }
 
 export interface GameControls {
@@ -105,7 +109,8 @@ export function GameShell({
 
         {winner !== null && (
           <Overlay
-            heading={`${winner.name} wins!`}
+            heading={winner.heading ?? `${winner.name} wins!`}
+            detail={winner.detail}
             color={winner.color}
             actions={[
               { label: "Play again", primary: true, onClick: restart },
@@ -131,24 +136,28 @@ interface Action {
  */
 function Overlay({
   heading,
+  detail,
   color,
   actions,
 }: {
   heading: string;
+  detail?: string;
   color: string;
   actions: Action[];
 }) {
+  const title = (
+    <div className="flex flex-col items-center gap-1 text-center">
+      <h2 className="text-4xl font-extrabold tracking-tight" style={{ color }}>
+        {heading}
+      </h2>
+      {detail && <p className="text-base font-semibold text-white/70">{detail}</p>}
+    </div>
+  );
   return (
     <div className="absolute inset-0 flex flex-col bg-background/80 backdrop-blur-sm">
-      <div className="flex flex-1 rotate-180 items-center justify-center">
-        <h2 className="text-4xl font-extrabold tracking-tight" style={{ color }}>
-          {heading}
-        </h2>
-      </div>
+      <div className="flex flex-1 rotate-180 items-center justify-center">{title}</div>
       <div className="flex flex-1 flex-col items-center justify-start gap-6 px-6">
-        <h2 className="text-4xl font-extrabold tracking-tight" style={{ color }}>
-          {heading}
-        </h2>
+        {title}
         <div className="flex w-full max-w-xs flex-col gap-3">
           {actions.map((a) => (
             <button
