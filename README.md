@@ -11,6 +11,36 @@ npm run dev      # http://localhost:3100 (also on your LAN: http://<your-compute
 
 To play on a phone, connect it to the same Wi-Fi and open `http://<your-computer-IP>:3100`.
 
+## Android app (APK)
+
+The easiest way onto an Android phone: an app with every game inside it, so it plays offline from the start (no certificate, no home server).
+
+- **Download:** <https://github.com/bojanpetrovic/letsgettogether/releases/latest/download/together.apk> (open it on the phone; the first time Android asks to allow installing apps from the browser). The home server's setup page links to it too.
+- **Built by GitHub:** `.github/workflows/android.yml` runs on every push to `main`: it builds the web app, packs it into the Android project with [Capacitor](https://capacitorjs.com) (`capacitor.config.ts`, `android/`), builds a signed APK and publishes it as the latest release. The build number is the app version, so a new APK installs over the old one.
+- **Signing:** the release key lives in `~/.lets-get-together/android/` (never in the repo) and in the repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Keep that folder: an APK signed with a different key can't update the installed app (it would have to be uninstalled first). Without the secrets the workflow signs with a throwaway debug key.
+- **Inside the app** (`src/lib/device.ts` `isNativeApp()`, recognised by "TogetherApp" in the user agent): no service worker; the app itself is fullscreen, portrait and keeps the screen on (`android/app/src/main/java/.../MainActivity.java`). Icon and splash are drawn in `android/app/src/main/res/drawable/ic_launcher_together.xml`.
+- To build it locally instead you'd need the Android SDK: `npm run build && npx cap sync android && cd android && ./gradlew assembleRelease`.
+
+## Offline web app at home (iPhone)
+
+Phones only install a web app (and let it work offline) from an HTTPS address, so there is a small home server for that:
+
+```bash
+npm run home     # builds the app, then serves it on the home network
+```
+
+It prints two addresses for this computer (an IP and a `.local` name):
+
+- `http://<computer>:3080` is the **setup page**. Do it once on each phone: download the home certificate and trust it (step-by-step for iPhone and Android on the page).
+- `https://<computer>:3443` is **the games**. In Safari use *Share → Add to Home Screen*, then open the icon once while still at home: it saves every game on the phone in a few seconds, and from then on they run with no connection at all.
+
+When you change the games, run `npm run home` again: the next time a phone opens the app at home it saves the new version in the background, and it's used from the next launch (or after **Refresh**). `npm start` serves the last build without rebuilding.
+
+How it works:
+
+- `next.config.ts` exports the app as plain files (`out/`); `scripts/build-sw.mjs` then writes `out/sw.js`, a service worker listing every file. Opened over HTTPS, the app registers it (`src/lib/pwa.ts`), it saves all the files (about 2 MB) and answers every request from the phone after that.
+- `scripts/home-server.mjs` serves `out/` over HTTPS plus the setup page. `scripts/home-certs.mjs` makes the certificates with `openssl` in `~/.lets-get-together/certs` (outside the repo): a home certificate authority that phones trust, and a server certificate for this computer's current addresses (remade automatically if they change, so phones don't need setting up again). The authority is limited by X.509 name constraints to home-network addresses and `.local` names, so it can't vouch for any real website even if its key leaked. Delete that folder to start over (phones then need setting up again).
+
 ## Fullscreen
 
 - **Android (Chrome):** tapping **Start** in a game switches to fullscreen and locks portrait.
@@ -20,6 +50,9 @@ To play on a phone, connect it to the same Wi-Fi and open `http://<your-computer
 
 ```
 src/app/page.tsx                 Game list (reads src/games/registry.ts), with a Refresh button for the installed app
+src/lib/pwa.ts                   Service worker registration (offline web app)
+scripts/                         Offline service worker build step, home HTTPS server and certificates
+capacitor.config.ts, android/    The Android app (APK) wrapping the exported site; built by .github/workflows/android.yml
 src/app/games/<slug>/page.tsx    One route per game
 src/games/registry.ts            Add new games here
 src/games/<slug>/                Game code (engine.ts = pure logic, render.ts = canvas, *.tsx = UI)

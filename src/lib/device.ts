@@ -27,10 +27,20 @@ export function isFullscreen(): boolean {
   return Boolean(d.fullscreenElement || d.webkitFullscreenElement);
 }
 
-/** Launched from the home screen (PWA) — already has no browser chrome. */
+/**
+ * Running inside the Android app (the APK built with Capacitor, which adds
+ * "TogetherApp" to the user agent; see capacitor.config.ts). The app is
+ * fullscreen, portrait and keeps the screen on by itself.
+ */
+export function isNativeApp(): boolean {
+  return typeof navigator !== "undefined" && navigator.userAgent.includes("TogetherApp");
+}
+
+/** Launched from the home screen (PWA) or the Android app — already has no browser chrome. */
 export function isStandalone(): boolean {
   if (typeof window === "undefined") return false;
   return (
+    isNativeApp() ||
     window.matchMedia("(display-mode: fullscreen)").matches ||
     window.matchMedia("(display-mode: standalone)").matches ||
     (navigator as Navigator & { standalone?: boolean }).standalone === true
@@ -43,7 +53,7 @@ export function isStandalone(): boolean {
  * iPhone Safari: no-op (unsupported) — use "Add to Home Screen" instead.
  */
 export async function enterFullscreen(): Promise<void> {
-  if (isFullscreen() || !canFullscreen()) return;
+  if (isNativeApp() || isFullscreen() || !canFullscreen()) return;
   const el = document.documentElement as WebkitElement;
   try {
     if (el.requestFullscreen) {
