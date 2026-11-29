@@ -4,11 +4,14 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { InfoCard, Label, OptionGroup, SetupScreen } from "@/components/SetupUI";
 import { Battlefield } from "./Battlefield";
-import { COMMANDOS, type BattleConfig, type WeaponId } from "./engine";
+import { COMMANDOS, SEATS, type BattleConfig, type PlayerCount, type WeaponId } from "./engine";
 import { buildMap, COLS, MAPS, ROWS, type Tile } from "./maps";
 import { PALETTES } from "./themes";
 
+const PLAYER_OPTIONS = [2, 3, 4] as const;
 const LIVES_OPTIONS = [3, 5, 7] as const;
+
+const SEAT_WORDS = { bottom: "the near end", top: "the far end", left: "the left side", right: "the right side" };
 
 /** Starting weapon: the normal game starts with the pistol; the rest are for practice or a themed match. */
 const START_WEAPONS: Record<string, WeaponId> = {
@@ -23,6 +26,7 @@ const START_OPTIONS = Object.keys(START_WEAPONS);
 
 export function Commandos() {
   const router = useRouter();
+  const [players, setPlayers] = useState<PlayerCount>(2);
   const [mapId, setMapId] = useState(MAPS[0].id);
   const [lives, setLives] = useState<(typeof LIVES_OPTIONS)[number]>(3);
   const [start, setStart] = useState("Pistol");
@@ -38,14 +42,14 @@ export function Commandos() {
     );
   }
 
-  const [red, blue] = COMMANDOS;
-
   return (
     <SetupScreen
       title="Commando Clash"
-      intro="Two commandos, one battlefield. Grab weapons, use cover, climb the towers. Run out of energy and you lose a life; lose them all and it's over."
-      onStart={() => setConfig({ mapId, lives, startWeapon: START_WEAPONS[start] })}
+      intro="Two to four commandos, one battlefield. Grab weapons, use cover, climb the towers. Run out of energy and you lose a life; lose them all and you're out. Last one standing wins."
+      onStart={() => setConfig({ players, mapId, lives, startWeapon: START_WEAPONS[start] })}
     >
+      <OptionGroup label="Players" options={PLAYER_OPTIONS} value={players} onChange={setPlayers} />
+
       <section className="flex flex-col gap-3">
         <Label>Battlefield</Label>
         <div className="grid grid-cols-3 gap-2">
@@ -95,8 +99,11 @@ export function Commandos() {
           </li>
           <li>
             <b className="text-white">Double-tap MOVE</b> to jump: over crates, sandbags and rocks,
-            or down off a ledge. <b className="text-white">Triple-tap</b> to duck (again to stand):
-            slower, harder to hit, and fully covered behind low cover or in a trench.
+            or down off a ledge. <b className="text-white">Triple-tap</b> to drop flat and crawl (again to
+            stand up): slower, harder to hit, and fully covered behind low cover or in a trench.
+            <b className="text-white"> Low stone walls</b> are only waist high: shots fly over them,
+            so they hide you only while you lie flat right behind one (and you can&apos;t shoot
+            through one lying down: stand up to fire).
           </li>
           <li>
             <b className="text-white">Weapons you pick up</b> go in your bag. Tap the weapon box at
@@ -112,15 +119,19 @@ export function Commandos() {
       </InfoCard>
 
       <InfoCard title="Seats">
-        Sit facing each other with the phone between you.{" "}
-        <span style={{ color: red.color }} className="font-semibold">
-          {red.name}
-        </span>{" "}
-        plays from the near end,{" "}
-        <span style={{ color: blue.color }} className="font-semibold">
-          {blue.name}
-        </span>{" "}
-        from the far end.
+        {players === 2
+          ? "Sit facing each other with the phone between you."
+          : "Lay the phone flat in the middle and sit round it."}{" "}
+        {COMMANDOS.slice(0, players).map((c, i) => (
+          <span key={c.name}>
+            <span style={{ color: c.color }} className="font-semibold">
+              {c.name}
+            </span>{" "}
+            plays from {SEAT_WORDS[SEATS[i]]}
+            {i < players - 2 ? ", " : i === players - 2 ? " and " : "."}
+          </span>
+        ))}
+        {players > 2 && " The battlefield is smaller with more players, so the sides get room for their thumbs."}
       </InfoCard>
     </SetupScreen>
   );
@@ -140,6 +151,8 @@ function MapThumb({ id }: { id: string }) {
         return pal.bags[0];
       case "x":
         return "#c0322b";
+      case "w":
+        return "#b8b2a2";
       case "o":
         return pal.rock[0];
       case "Y":

@@ -10,6 +10,8 @@
  *   #  wall / building: tall, blocks movement and every shot
  *   c  wooden crate: low cover, can be shot apart
  *   s  sandbags (or concrete barriers): low cover, indestructible
+ *   w  low wall, waist high: shots fly over it, but it hides anyone lying
+ *      flat right behind it (jump over it, crawl along it)
  *   x  explosive barrel
  *   o  rock: round low cover
  *   Y  tree: round trunk that stops movement and shots
@@ -31,7 +33,7 @@
  * down (never up).
  */
 
-export type Tile = "." | "#" | "c" | "s" | "x" | "o" | "Y" | "b" | "L" | "T" | "H" | "~";
+export type Tile = "." | "#" | "c" | "s" | "x" | "o" | "Y" | "b" | "L" | "T" | "H" | "~" | "w";
 
 export type Theme =
   | "grass"
@@ -71,7 +73,7 @@ export const MAPS: MapDef[] = [
       ".#...#.x..H.",
       ".#.2.c..s...",
       ".#####.bb.cc",
-      "..c....b..s.",
+      "..cwww.b..s.",
       "~~..s.x...#.",
       "b~...##...~b",
     ],
@@ -84,11 +86,11 @@ export const MAPS: MapDef[] = [
     top: [
       "bbb..#..bb.2",
       "b.TT.#.c..b.",
-      "..TTH..bb...",
+      "..TTH..bbww.",
       ".b..s..b.x.b",
       "...bbY.#..bb",
       "c#..b.s#.b..",
-      ".b..~~~~..r.",
+      ".b..~~~~wwr.",
       "~~.b~~~~b.~~",
     ],
   },
@@ -101,8 +103,8 @@ export const MAPS: MapDef[] = [
       "2..s..#...c.",
       ".x.s..#.r.c.",
       "ss...##..##.",
-      "...c.....#..",
-      ".#..b.s....b",
+      "...c.www.#..",
+      ".#..b.s.ww.b",
       ".#c.b.###..b",
       "..s.HTT..c..",
       "x.c..TT..c.x",
@@ -117,9 +119,9 @@ export const MAPS: MapDef[] = [
       "2...c....c..",
       "..L.##..b...",
       ".x..#....s..",
-      "..........c.",
+      "...www....c.",
       "c..ss..b..L.",
-      "....#....x..",
+      "....#.ww.x..",
       ".b..#..ss...",
       "..c......c..",
     ],
@@ -144,9 +146,9 @@ export const MAPS: MapDef[] = [
       "....Y.c..Y..",
       ".o...~~~..o.",
       "...Y.~~~....",
-      "c........Y..",
+      "c..www...Y..",
       "..o.Y..s...o",
-      ".Y.......c..",
+      ".Y...ww..c..",
       "o..Y.~~.Y..o",
     ],
     heights: [
@@ -168,11 +170,11 @@ export const MAPS: MapDef[] = [
     top: [
       "..o...#...2.",
       ".b....#..c..",
-      "...Y......o.",
+      "...Y.www..o.",
       "o..~~.##....",
       "...~~Y...b..",
       ".c.....s....",
-      "...o....b..c",
+      "...o.ww.b..c",
       ".s..o..o..s.",
     ],
     heights: [
@@ -196,9 +198,9 @@ export const MAPS: MapDef[] = [
       "..s..b..s..2",
       ".L..TT....L.",
       "...HTT.c....",
-      "s......o..s.",
+      "s.www..o..s.",
       "...c....x...",
-      ".o...L....o.",
+      ".o...L.ww.o.",
       "...b...c....",
       "s..o.LL.o..s",
     ],
@@ -223,7 +225,7 @@ export const MAPS: MapDef[] = [
       "Y.~~~..b.TT.",
       ".b~b..##.TT.",
       "..b..c#..H..",
-      "~~..Y.....x.",
+      "~~..Y.www.x.",
       "~b..s.~~b...",
       "r..b..~~..b.",
       "Y~.b....b.~Y",
@@ -239,7 +241,7 @@ export const MAPS: MapDef[] = [
       "..x.....#..o",
       ".o..~~.....r",
       "....~~..o...",
-      "..#.....s...",
+      "..#.www.s...",
       ".o..s...o.x.",
       ".~...~~...~.",
       "~~~.~~~~.~~~",
@@ -264,7 +266,7 @@ export const MAPS: MapDef[] = [
       "...Y..b..Y.2",
       ".Y...##.....",
       "..b..#c..Y..",
-      "Y....b...b..",
+      "Y....bwwwb..",
       "....s...Y...",
       ".b...c.b...Y",
       "r..Y..~~.s..",
@@ -290,9 +292,9 @@ export const MAPS: MapDef[] = [
       "2..o.o..#..r",
       "...#....#...",
       ".##.#.b....o",
-      "..o...~~.o..",
+      "..o.ww~~.o..",
       "b.o..#~~....",
-      ".......o..b.",
+      ".ww....o..b.",
       "o.c.......#.",
       "..#......#..",
     ],
@@ -318,7 +320,7 @@ export const MAPS: MapDef[] = [
       "~~~..s...s..",
       "~~.Y....c...",
       "~..o.ss...b.",
-      "~.....#..o..",
+      "~.www.#..o..",
       "..Y..r.#....",
       ".b..s..s..b.",
     ],
@@ -343,8 +345,8 @@ export const MAPS: MapDef[] = [
       "2...#...L...",
       "....#..c..x.",
       ".L..##...##.",
-      "...c.....#..",
-      "##...L.b....",
+      ".wwc.....#..",
+      "##...L.b.ww.",
       "...x...##.c.",
       ".c..b..#..L.",
       "..L..cc..L..",
