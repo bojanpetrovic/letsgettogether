@@ -192,7 +192,7 @@ function Battle({
           state.controls[player].duck = true;
         }
       }
-      if (stick === "aim" && state.soldiers[player].weapon === "sniper") {
+      if (stick === "aim" && state.soldiers[player].weapon === "sniper" && state.soldiers[player].vehicle === null) {
         const p = state.soldiers[player];
         crosshair[player] = clampCrosshair(state, player, {
           x: p.x + Math.cos(p.facing) * SNIPER_START,
@@ -294,7 +294,8 @@ function Battle({
         c.aim = am ? stickValue(s, am) : { x: 0, y: 0 };
         c.aiming = am !== null;
         const ch = crosshair[i];
-        if (ch && s.soldiers[i].weapon !== "sniper") crosshair[i] = null; // switched weapon mid-aim
+        // Switched weapon (or climbed into a vehicle) mid-aim
+        if (ch && (s.soldiers[i].weapon !== "sniper" || s.soldiers[i].vehicle !== null)) crosshair[i] = null;
         c.target = crosshair[i] ? clampCrosshair(s, i, crosshair[i]!) : null;
       }
     };

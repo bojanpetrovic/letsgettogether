@@ -26,8 +26,10 @@
  * Ground height (`heights`, optional, same shape):
  *   .  normal ground
  *   1  high ground (hills, dunes, rooftops)
+ *   2  higher still (summits, mesa tops, penthouses): only reached from high ground
  *   -  low ground (trenches, underpasses)
  *   u  ramp / stairs between normal and high ground
+ *   ^  ramp / stairs between high ground and the level above it
  *   d  ramp down between normal and low ground
  * You can't walk up or down a drop, only along ramps; jumping lets you hop
  * down (never up).
@@ -362,6 +364,110 @@ export const MAPS: MapDef[] = [
       "............",
     ],
   },
+  {
+    id: "terraces",
+    name: "Terraces",
+    blurb: "Stepped hills round a summit in the middle. Climb two levels to rule it.",
+    theme: "jungle",
+    top: [
+      "bb..Y...b..2",
+      ".b.c...bb...",
+      "...bb.s....Y",
+      ".x.....b.c..",
+      "b.....s...b.",
+      ".r.b.ww.b...",
+      "..c.b.....b.",
+      "~~...ss...~~",
+    ],
+    heights: [
+      "............",
+      "............",
+      "............",
+      "............",
+      "..u.........",
+      "..11111111..",
+      "..112222^1..",
+      "..11222211..",
+    ],
+  },
+  {
+    id: "mesa",
+    name: "Mesa Canyon",
+    blurb: "Two tall mesas, rocky shoulders below them and a canyon winding through.",
+    theme: "desert",
+    top: [
+      ".o.....b...2",
+      "......Y.....",
+      ".s...c...o..",
+      "....b...s...",
+      "..c...ww....",
+      ".r....b...o.",
+      "..o.Y...x...",
+      "c..o....o..c",
+    ],
+    heights: [
+      "2221........",
+      "2221........",
+      "22^1........",
+      "111u....111.",
+      ".........u..",
+      "............",
+      "........----",
+      "----d..d----",
+    ],
+  },
+  {
+    id: "peaks",
+    name: "Twin Peaks",
+    blurb: "A snowy summit behind each side, ridges between and a frozen lake.",
+    theme: "snow",
+    top: [
+      "Y...Y...o..2",
+      "..c....Y....",
+      ".o....~~.s..",
+      "...Y..~~....",
+      "c.......Y...",
+      "..ww...o....",
+      "..b...Y...c.",
+      ".....oo.....",
+    ],
+    heights: [
+      "........1122",
+      "........1122",
+      "........11^2",
+      ".........u11",
+      "..........1u",
+      "............",
+      "111.........",
+      "1u........u1",
+    ],
+  },
+  {
+    id: "skyline",
+    name: "Skyline",
+    blurb: "Rooftops on two levels, stairs between them. Snipe from the penthouse.",
+    theme: "city",
+    top: [
+      "2.....c.....",
+      ".....b.....x",
+      ".x....c..s..",
+      "...c........",
+      "....s.......",
+      "......c.....",
+      "..........b.",
+      "..ww....ww..",
+    ],
+    heights: [
+      "11..........",
+      "11u.........",
+      "............",
+      "...111111...",
+      "...1222^1...",
+      "...1222111..",
+      "...u........",
+      "............",
+    ],
+  },
 ];
 
 export interface Spawn {
@@ -378,7 +484,7 @@ export interface BuiltMap {
   spawns: Spawn[];
 }
 
-const HEIGHT: Record<string, number> = { ".": 0, "1": 1, "-": -1, u: 0.5, d: -0.5 };
+const HEIGHT: Record<string, number> = { ".": 0, "1": 1, "2": 2, "-": -1, u: 0.5, "^": 1.5, d: -0.5 };
 
 /** Expand a map's top half into the full, rotationally symmetric grid. */
 export function buildMap(def: MapDef): BuiltMap {

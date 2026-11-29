@@ -34,6 +34,13 @@ export function playBattleEvents(events: BattleEvent[]) {
             sfx.noise({ dur: 0.3, vol: 0.3, filter: "bandpass", freq: 3200, to: 900, q: 0.6 });
             sfx.tone({ freq: 1500, to: 180, dur: 0.14, vol: 0.12, type: "sawtooth" });
             break;
+          case "cannon":
+            sfx.noise({ dur: 0.7, vol: 0.5, filter: "lowpass", freq: 1300, to: 90, attack: 0.003 });
+            sfx.tone({ freq: 75, to: 30, dur: 0.45, vol: 0.4 });
+            break;
+          case "minigun":
+            sfx.noise({ dur: 0.035, vol: 0.12, filter: "bandpass", freq: 2000, q: 1 });
+            break;
           case "rocket":
             sfx.noise({ dur: 0.6, vol: 0.22, filter: "bandpass", freq: 500, to: 2200, q: 1.2, attack: 0.04 });
             sfx.tone({ freq: 90, to: 60, dur: 0.2, vol: 0.18 });
@@ -67,6 +74,45 @@ export function playBattleEvents(events: BattleEvent[]) {
         sfx.tone({ freq: 85, to: 28, dur: 0.6 * k, vol: 0.45 });
         break;
       }
+
+      case "vehicle":
+        switch (e.what) {
+          case "incoming": // a plane droning over
+            sfx.tone({ freq: 95, to: 80, dur: 1.6, vol: 0.07, type: "sawtooth", attack: 0.4 });
+            sfx.noise({ dur: 1.6, vol: 0.06, filter: "lowpass", freq: 500, attack: 0.5 });
+            break;
+          case "chopper":
+          case "rotor": {
+            const n = e.what === "chopper" ? 8 : 1;
+            for (let i = 0; i < n; i++) {
+              sfx.noise({ dur: 0.06, vol: e.what === "chopper" ? 0.05 + i * 0.012 : 0.05, filter: "lowpass", freq: 380, delay: i * 0.12 });
+            }
+            break;
+          }
+          case "engine":
+            sfx.tone({ freq: 52, to: 48, dur: 0.3, vol: 0.05, type: "sawtooth" });
+            break;
+          case "land":
+            sfx.noise({ dur: 0.45, vol: 0.45, filter: "lowpass", freq: 260, to: 60 });
+            sfx.tone({ freq: 70, to: 32, dur: 0.4, vol: 0.35 });
+            break;
+          case "board": // hatch clunk, engine turning over
+            sfx.noise({ dur: 0.06, vol: 0.2, filter: "bandpass", freq: 700, q: 2 });
+            sfx.tone({ freq: 45, to: 95, dur: 0.6, vol: 0.12, type: "sawtooth", delay: 0.08 });
+            break;
+          case "out":
+            sfx.noise({ dur: 0.06, vol: 0.18, filter: "bandpass", freq: 600, q: 2 });
+            sfx.tone({ freq: 95, to: 40, dur: 0.6, vol: 0.1, type: "sawtooth" });
+            break;
+          case "clank": // bullet off armour
+            sfx.tone({ freq: 950 + Math.random() * 300, to: 650, dur: 0.07, vol: 0.08, type: "triangle" });
+            break;
+          case "crush":
+            sfx.noise({ dur: 0.2, vol: 0.3, filter: "lowpass", freq: 500 });
+            sfx.tone({ freq: 150, to: 50, dur: 0.18, vol: 0.2, type: "square" });
+            break;
+        }
+        break;
 
       case "armor": // round pinging off the shield
         sfx.tone({ freq: 1500, to: 900, dur: 0.08, vol: 0.1, type: "triangle" });

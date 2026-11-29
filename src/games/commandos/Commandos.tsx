@@ -10,6 +10,7 @@ import { PALETTES } from "./themes";
 
 const PLAYER_OPTIONS = [2, 3, 4] as const;
 const LIVES_OPTIONS = [3, 5, 7] as const;
+const VEHICLE_OPTIONS = ["On", "Off"] as const;
 
 const SEAT_WORDS = { bottom: "the near end", top: "the far end", left: "the left side", right: "the right side" };
 
@@ -30,6 +31,7 @@ export function Commandos() {
   const [mapId, setMapId] = useState(MAPS[0].id);
   const [lives, setLives] = useState<(typeof LIVES_OPTIONS)[number]>(3);
   const [start, setStart] = useState("Pistol");
+  const [vehicles, setVehicles] = useState<(typeof VEHICLE_OPTIONS)[number]>("On");
   const [config, setConfig] = useState<BattleConfig | null>(null);
 
   if (config) {
@@ -46,7 +48,7 @@ export function Commandos() {
     <SetupScreen
       title="Commando Clash"
       intro="Two to four commandos, one battlefield. Grab weapons, use cover, climb the towers. Run out of energy and you lose a life; lose them all and you're out. Last one standing wins."
-      onStart={() => setConfig({ players, mapId, lives, startWeapon: START_WEAPONS[start] })}
+      onStart={() => setConfig({ players, mapId, lives, startWeapon: START_WEAPONS[start], vehicles: vehicles === "On" })}
     >
       <OptionGroup label="Players" options={PLAYER_OPTIONS} value={players} onChange={setPlayers} />
 
@@ -78,6 +80,7 @@ export function Commandos() {
 
       <OptionGroup label="Lives" options={LIVES_OPTIONS} value={lives} onChange={setLives} />
       <OptionGroup label="Start with" options={START_OPTIONS} value={start} onChange={setStart} />
+      <OptionGroup label="Tanks & choppers" options={VEHICLE_OPTIONS} value={vehicles} onChange={setVehicles} />
 
       <InfoCard title="Your controls">
         <ul className="flex flex-col gap-1.5">
@@ -108,6 +111,14 @@ export function Commandos() {
           <li>
             <b className="text-white">Weapons you pick up</b> go in your bag. Tap the weapon box at
             the top of your side to switch. You lose them all if you go down.
+          </li>
+          <li>
+            <b className="text-white">Tanks and choppers</b> turn up now and then (watch for the
+            yellow ring where one lands). <b className="text-white">Walk into it</b> to climb in: the
+            tank crushes crates and people and fires shells; the chopper flies over everything and
+            sprays bullets down that cover can&apos;t stop. You can&apos;t be hurt inside, but the
+            vehicle can be shot to pieces. It&apos;s yours until the fuel runs out, or{" "}
+            <b className="text-white">double-tap MOVE</b> to jump out.
           </li>
           <li>
             <b className="text-white">Hide</b> in bushes (you fade out until you fire).{" "}
@@ -168,7 +179,13 @@ function MapThumb({ id }: { id: string }) {
       case "~":
         return pal.water;
       default:
-        return g >= 0.75 ? pal.high : g <= -0.75 ? pal.low : pal.ground[0];
+        return g >= 1.75
+          ? `color-mix(in srgb, ${pal.high} 70%, white)`
+          : g >= 0.75
+            ? pal.high
+            : g <= -0.75
+              ? pal.low
+              : pal.ground[0];
     }
   };
   return (

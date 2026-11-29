@@ -15,10 +15,12 @@
  * The sniper is aimed with a crosshair you move freely (direction and
  * distance) up to whatever blocks the shot; letting go fires at it. A
  * shield pickup soaks up most of the damage you take until it's used up.
- * Lava burns anyone standing in it.
+ * Lava burns anyone standing in it. Now and then a tank or a helicopter
+ * turns up for whoever gets to it first (see vehicles.ts).
  */
 
 import { buildMap, COLS, MAPS, ROWS, type Spawn, type Theme, type Tile } from "./maps";
+import { blastVehicles, driveVehicle, hitVehicle, updateVehicles, type Vehicle } from "./vehicles";
 
 export type PlayerCount = 2 | 3 | 4;
 
@@ -29,6 +31,8 @@ export interface BattleConfig {
   lives: number;
   /** What both commandos start (and respawn) with. Pistol is the normal game. */
   startWeapon?: WeaponId;
+  /** Tanks and helicopters turn up now and then (on unless turned off). */
+  vehicles?: boolean;
 }
 
 export const COMMANDOS = [
@@ -55,6 +59,8 @@ export type WeaponId = "pistol" | "mg" | "shotgun" | "sniper" | "rocket" | "gren
 /** The order the weapon button cycles through. */
 export const WEAPON_ORDER: WeaponId[] = ["pistol", "mg", "shotgun", "sniper", "rocket", "grenade"];
 export type PickupKind = Exclude<WeaponId, "pistol"> | "medkit" | "armor";
+/** Everything that fires: hand weapons plus the tank's cannon and the helicopter's minigun. */
+export type Gun = WeaponId | "cannon" | "minigun";
 
 interface WeaponDef {
   name: string;
@@ -81,6 +87,14 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
   rocket: { name: "Rockets", dmg: 55, rate: 1.0, speed: 8, spread: 0, pellets: 1, range: 12, ammo: 3, radius: 1.6 },
   grenade: { name: "Bombs", dmg: 60, rate: 0.6, speed: 9, spread: 0, pellets: 1, range: 6, ammo: 3, radius: 1.8 },
 };
+
+/** Vehicle guns (see vehicles.ts). */
+export const VEHICLE_GUNS = {
+  cannon: { dmg: 50, rate: 1.1, speed: 9, spread: 0, range: 11 },
+  minigun: { dmg: 5, rate: 0.07, speed: 20, spread: 0.12, range: 9 },
+};
+/** What explodes, and how big. */
+export const BLAST_RADIUS: Partial<Record<Gun, number>> = { rocket: 1.6, cannon: 1.5 };
 
 export const MEDKIT_HEAL = 50;
 /** Shield (armour): each pickup adds this much, up to MAX_ARMOR; it soaks up ARMOR_SOAK of each hit. */
@@ -131,6 +145,8 @@ export interface Soldier {
   armor: number;
   /** How they last went down (for the death animation). */
   death: Death | null;
+  /** The vehicle they're driving (its id), if any. */
+  vehicle: number | null;
 }
 
 /** What killed a commando: shot (knocked back), blown up, or burnt in lava. */
@@ -139,14 +155,14 @@ export interface Death {
   /** Direction the blow pushed them (unit vector). */
   dx: number;
   dy: number;
-  weapon: WeaponId | null;
+  weapon: Gun | null;
   /** When and where. */
   at: number;
   x: number;
   y: number;
 }
 
-type Blow = Pick<Death, "kind" | "dx" | "dy" | "weapon">;
+export type Blow = Pick<Death, "kind" | "dx" | "dy" | "weapon">;
 
 export interface Controls {
   /** Move stick, -1…1 each axis (screen directions). */
@@ -177,7 +193,7 @@ export interface Bullet {
   left: number;
   /** Distance flown so far (tiles). */
   dist: number;
-  weapon: WeaponId;
+  weapon: Gun;
   /** Previous position, for drawing the streak. */
   px: number;
   py: number;
@@ -234,7 +250,7 @@ export interface FloatText {
 export type BattleEvent =
   | { type: "count" }
   | { type: "go" }
-  | { type: "shot"; weapon: WeaponId }
+  | { type: "shot"; weapon: Gun }
   | { type: "throw" }
   | { type: "hit"; player: number }
   | { type: "ricochet" }
@@ -251,7 +267,8 @@ export type BattleEvent =
   | { type: "switch" }
   | { type: "covered" }
   | { type: "burn" }
-  | { type: "armor" };
+  | { type: "armor" }
+  | { type: "vehicle"; what: "incoming" | "chopper" | "land" | "board" | "out" | "clank" | "crush" | "rotor" | "engine" };
 
 export interface BattleState {
   /** Screen size (px); the world is COLS × ROWS tiles. */
@@ -276,6 +293,9 @@ export interface BattleState {
   texts: FloatText[];
   /** Barrels about to go off (chain reactions). */
   fuses: { x: number; y: number; t: number; owner: number }[];
+  vehicles: Vehicle[];
+  /** Seconds until the next vehicle turns up (counts while there's none). */
+  nextVehicle: number;
   phase: "countdown" | "fight" | "over";
   countdown: number;
   time: number;
@@ -474,6 +494,8 @@ export function createBattle(config: BattleConfig, w: number, h: number): Battle
     scorch: [],
     texts: [],
     fuses: [],
+    vehicles: [],
+    nextVehicle: 16 + Math.random() * 8,
     phase: "countdown",
     countdown: COUNTDOWN,
     time: 0,
@@ -524,6 +546,7 @@ function newSoldier(index: number, lives: number, weapon: WeaponId): Soldier {
     burn: 0,
     armor: 0,
     death: null,
+    vehicle: null,
   };
 }
 
@@ -682,7 +705,6 @@ export function concealed(s: BattleState, p: Soldier) {
   // Ducking in a bush gives you away less when you fire.
   const reveal = p.duck ? REVEAL_TIME * 0.4 : REVEAL_TIME;
   return (
-    p.z < 1.5 &&
     p.air <= 0 &&
     tileAt(s, p.x, p.y) === "b" &&
     s.time - p.firedAt > reveal &&
@@ -738,6 +760,7 @@ export function step(s: BattleState, dt: number) {
     }
   }
   for (const k of s.pickups) k.age += dt;
+  updateVehicles(s, dt);
 }
 
 function ageEffects(s: BattleState, dt: number) {
@@ -768,6 +791,10 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
   p.cooldown = Math.max(0, p.cooldown - dt);
   p.shield = Math.max(0, p.shield - dt);
   if (s.phase !== "fight") return;
+  if (p.vehicle !== null) {
+    driveVehicle(s, p, c, dt);
+    return;
+  }
 
   if (c.switchWeapon) switchWeapon(s, p);
   // Jump (double tap) and duck (triple tap; again to stand up).
@@ -883,6 +910,7 @@ function separate(s: BattleState) {
 
 function push(s: BattleState, a: Soldier, b: Soldier) {
   if (a.down > 0 || b.down > 0 || a.out || b.out || Math.abs(a.z - b.z) > 0.5) return;
+  if (a.vehicle !== null || b.vehicle !== null) return;
   let dx = b.x - a.x;
   let dy = b.y - a.y;
   let d = Math.hypot(dx, dy);
@@ -915,7 +943,7 @@ function moveAxis(s: BattleState, p: Soldier, dx: number, dy: number) {
   }
 }
 
-function resolve(s: BattleState, p: Soldier) {
+export function resolve(s: BattleState, p: Soldier) {
   const r = RADIUS;
   for (let pass = 0; pass < 3; pass++) {
     for (let cy = Math.floor(p.y - r); cy <= Math.floor(p.y + r); cy++) {
@@ -1083,7 +1111,9 @@ function updateBullets(s: BattleState, dt: number) {
       alive = bulletStep(s, b, lx, ly);
       if (alive && b.left <= 0) {
         alive = false;
-        if (b.weapon === "rocket") explode(s, b.x, b.y, WEAPONS.rocket.radius!, b.dmg, b.owner);
+        const r = BLAST_RADIUS[b.weapon];
+        if (r) explode(s, b.x, b.y, r, b.dmg, b.owner);
+        else if (b.level >= 3) sparks(s, b.x, b.y, "#c9b48a", 2); // from the air: kicks up dirt
       }
     }
     if (alive) keep.push(b);
@@ -1093,21 +1123,25 @@ function updateBullets(s: BattleState, dt: number) {
 
 /** Advance one sub-step; returns false when the bullet is spent. */
 function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean {
-  const rocket = b.weapon === "rocket";
+  const radius = BLAST_RADIUS[b.weapon];
+  const rocket = radius !== undefined;
+  // Fired from a helicopter: comes down from above, so nothing on the ground is in the way.
+  const air = b.level >= 3;
   const t = tileAt(s, b.x, b.y);
   const under = levelAt(s, b.x, b.y);
   // Round things only count inside their circle.
   const rr = ROUND[t];
   const inRound = rr !== undefined && Math.hypot(b.x - Math.floor(b.x) - 0.5, b.y - Math.floor(b.y) - 0.5) < rr;
   const stop =
-    t === "#" ||
+    !air &&
+    (t === "#" ||
     (LOW_COVER.has(t) && b.level <= under) ||
     (t === "o" && inRound && b.level <= under) ||
-    (t === "Y" && inRound);
+    (t === "Y" && inRound));
   if (stop) {
     const cx = Math.floor(b.x);
     const cy = Math.floor(b.y);
-    if (rocket) explode(s, lx, ly, WEAPONS.rocket.radius!, b.dmg, b.owner);
+    if (rocket) explode(s, lx, ly, radius, b.dmg, b.owner);
     else if (t === "c") {
       damageCrate(s, cx, cy, b.dmg, b.owner);
       s.events.push({ type: "crate" });
@@ -1119,7 +1153,7 @@ function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean 
     }
     return false;
   }
-  if (t === "w" && b.level <= under) {
+  if (!air && t === "w" && b.level <= under) {
     // Waist high: a shot fired lying down hits it; anything else flies over.
     if (b.low) {
       sparks(s, lx, ly, "#ffe08a", 3);
@@ -1129,19 +1163,19 @@ function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean 
     b.wallAt = b.dist;
   }
   for (const p of s.soldiers) {
-    if (p.index === b.owner || p.down > 0 || p.out) continue;
+    if (p.index === b.owner || p.down > 0 || p.out || p.vehicle !== null) continue;
     if (Math.hypot(p.x - b.x, p.y - b.y) > RADIUS + 0.06) continue;
     if (p.duck && b.dist - b.wallAt < WALL_HUG) {
       // Flat behind the low wall it just flew over: it goes over their head.
       // (Rockets clip the top of the wall and blow up there.)
       if (rocket) {
-        explode(s, b.x, b.y, WEAPONS.rocket.radius!, b.dmg, b.owner);
+        explode(s, b.x, b.y, radius, b.dmg, b.owner);
         return false;
       }
       continue;
     }
     if (rocket) {
-      explode(s, b.x, b.y, WEAPONS.rocket.radius!, b.dmg, b.owner);
+      explode(s, b.x, b.y, radius, b.dmg, b.owner);
       return false;
     }
     const sp = Math.hypot(b.vx, b.vy);
@@ -1153,7 +1187,7 @@ function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean 
       const fx = p.x - (b.vx / sp) * 0.75;
       const fy = p.y - (b.vy / sp) * 0.75;
       const ft = tileAt(s, fx, fy);
-      const behindCover = (LOW_COVER.has(ft) || ft === "o") && levelAt(s, fx, fy) >= p.z - 0.25;
+      const behindCover = !air && (LOW_COVER.has(ft) || ft === "o") && levelAt(s, fx, fy) >= p.z - 0.25;
       const inTrench = p.z <= -0.75 && b.level <= 0 && b.dist > 1.5;
       if (behindCover || inTrench) {
         sparks(s, b.x, b.y, "#ffe08a", 3);
@@ -1166,7 +1200,7 @@ function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean 
     sparks(s, b.x, b.y, "#ff3b3b", 4);
     return false;
   }
-  return true;
+  return !hitVehicle(s, b);
 }
 
 function updateGrenades(s: BattleState, dt: number) {
@@ -1195,7 +1229,7 @@ export function grenadePos(g: Grenade) {
   };
 }
 
-function explode(s: BattleState, x: number, y: number, radius: number, dmg: number, owner: number) {
+export function explode(s: BattleState, x: number, y: number, radius: number, dmg: number, owner: number) {
   s.blasts.push({ x, y, r: radius, age: 0 });
   s.scorch.push({ x, y, r: radius * 0.45 });
   if (s.scorch.length > 24) s.scorch.shift();
@@ -1215,8 +1249,9 @@ function explode(s: BattleState, x: number, y: number, radius: number, dmg: numb
       size: 0.08 + Math.random() * 0.12,
     });
   }
+  blastVehicles(s, x, y, radius, dmg, owner);
   for (const p of s.soldiers) {
-    if (p.down > 0 || p.out) continue;
+    if (p.down > 0 || p.out || p.vehicle !== null) continue;
     const d = Math.hypot(p.x - x, p.y - y);
     if (d > radius + RADIUS) continue;
     if (wallBetween(s, { x, y }, p)) continue;
@@ -1236,7 +1271,7 @@ function explode(s: BattleState, x: number, y: number, radius: number, dmg: numb
   }
 }
 
-function damageCrate(s: BattleState, cx: number, cy: number, dmg: number, owner: number) {
+export function damageCrate(s: BattleState, cx: number, cy: number, dmg: number, owner: number) {
   const i = cy * COLS + cx;
   s.crateHp[i] -= dmg;
   sparks(s, cx + 0.5, cy + 0.5, "#c08a4a", 3);
@@ -1261,14 +1296,14 @@ function damageCrate(s: BattleState, cx: number, cy: number, dmg: number, owner:
   void owner;
 }
 
-function igniteBarrel(s: BattleState, cx: number, cy: number, owner: number, delay: number) {
+export function igniteBarrel(s: BattleState, cx: number, cy: number, owner: number, delay: number) {
   if (tileAt(s, cx + 0.5, cy + 0.5) !== "x") return;
   setTile(s, cx, cy, ".");
   s.fuses.push({ x: cx + 0.5, y: cy + 0.5, t: delay, owner });
 }
 
-function hurt(s: BattleState, p: Soldier, dmg: number, from: number, blow: Blow) {
-  if (p.shield > 0 || p.down > 0 || p.out || s.phase !== "fight") return;
+export function hurt(s: BattleState, p: Soldier, dmg: number, from: number, blow: Blow) {
+  if (p.shield > 0 || p.down > 0 || p.out || p.vehicle !== null || s.phase !== "fight") return;
   if (p.armor > 0) {
     // The shield takes most of the hit until it's worn through.
     const soak = Math.min(p.armor, dmg * ARMOR_SOAK);
@@ -1349,10 +1384,11 @@ function respawn(s: BattleState, p: Soldier) {
   p.cooldown = 0;
   p.shield = SHIELD_TIME;
   p.down = 0;
+  p.vehicle = null;
   s.events.push({ type: "respawn" });
 }
 
-function sparks(s: BattleState, x: number, y: number, color: string, n: number) {
+export function sparks(s: BattleState, x: number, y: number, color: string, n: number) {
   for (let k = 0; k < n; k++) {
     const a = Math.random() * Math.PI * 2;
     const v = 1 + Math.random() * 2.5;
@@ -1361,7 +1397,7 @@ function sparks(s: BattleState, x: number, y: number, color: string, n: number) 
   if (s.particles.length > 400) s.particles.splice(0, s.particles.length - 400);
 }
 
-function say(s: BattleState, player: number, text: string, color: string) {
+export function say(s: BattleState, player: number, text: string, color: string) {
   s.texts = s.texts.filter((t) => t.player !== player);
   s.texts.push({ player, text, color, age: 0 });
 }
@@ -1426,7 +1462,7 @@ const PICKUP_NAME: Record<PickupKind, string> = {
 function collectPickups(s: BattleState) {
   s.pickups = s.pickups.filter((k) => {
     for (const p of s.soldiers) {
-      if (p.down > 0 || p.out) continue;
+      if (p.down > 0 || p.out || p.vehicle !== null) continue;
       if (Math.hypot(p.x - k.x, p.y - k.y) > PICKUP_REACH) continue;
       if (k.kind === "armor") {
         if (p.armor >= MAX_ARMOR) continue; // already fully shielded
