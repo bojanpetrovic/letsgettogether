@@ -25,6 +25,7 @@ import {
 } from "./engine";
 import { COLS, ROWS, type Theme, type Tile } from "./maps";
 import { PALETTES, type Palette } from "./themes";
+import { LEAVE_FADE, vehicleOf, VEHICLES, WAIT, WRECK_TIME, type Vehicle } from "./vehicles";
 
 const BG = "#12121a";
 
@@ -131,6 +132,7 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) if (tile(s, x, y) === "H") drawLadder(ctx, s, x, y);
   }
+  for (const v of s.vehicles) if (v.phase === "arriving") drawDropZone(ctx, v, now);
 
   // Low cover and round things on the ground
   for (let y = 0; y < ROWS; y++) {
@@ -159,6 +161,7 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
   }
   // Pickups sit on top of bushes so they're never lost in one.
   for (const k of s.pickups) if (!onTower(k)) drawPickup(ctx, k, now);
+  for (const v of s.vehicles) if (!airborne(v)) drawVehicle(ctx, s, v, now);
   drawWalls(ctx, s, pal);
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) if (tile(s, x, y) === "Y") drawCanopy(ctx, s, pal, x, y, now);
@@ -169,6 +172,7 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
 
   for (const p of s.soldiers) drawAimGuide(ctx, s, p);
   drawBullets(ctx, s);
+  for (const v of s.vehicles) if (airborne(v)) drawVehicle(ctx, s, v, now);
   for (const g of s.grenades) drawGrenade(ctx, g, now);
   drawBlasts(ctx, s);
   for (const q of s.particles) {
@@ -387,7 +391,6 @@ function regionPath(ctx: CanvasRenderingContext2D, inside: (x: number, y: number
 function drawTerrain(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette) {
   const g = (x: number, y: number) =>
     x < 0 || y < 0 || x >= COLS || y >= ROWS ? 0 : s.ground[y * COLS + x];
-  const high = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && g(x, y) >= 0.75;
   const low = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && g(x, y) <= -0.75;
   const city = s.theme === "city";
 
@@ -425,7 +428,13 @@ function drawTerrain(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette
     ctx.restore();
   }
 
-  if (s.ground.some((v) => v >= 0.75)) {
+  // High ground, then the level above it on top (same look, lighter top).
+  for (const [min, topColor] of [
+    [0.75, pal.high],
+    [1.75, shade(pal.high, 0.22)],
+  ] as const) {
+    if (!s.ground.some((v) => v >= min)) continue;
+    const high = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS && g(x, y) >= min;
     // Shadow thrown onto the ground, then the cliff face, then the top.
     ctx.save();
     ctx.translate(0.14, 0.3);
@@ -440,7 +449,7 @@ function drawTerrain(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette
     ctx.fill();
     ctx.restore();
     regionPath(ctx, high, city ? 0.06 : 0.45);
-    ctx.fillStyle = pal.high;
+    ctx.fillStyle = topColor;
     ctx.fill();
     ctx.save();
     ctx.clip();
@@ -487,8 +496,8 @@ function drawTerrain(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) {
       const v = g(x, y);
-      if (v !== 0.5 && v !== -0.5) continue;
-      const target = v > 0 ? 1 : -1;
+      if (v !== 0.5 && v !== -0.5 && v !== 1.5) continue;
+      const target = v === 1.5 ? 2 : v > 0 ? 1 : -1;
       const dirs: [number, number][] = [
         [0, -1],
         [0, 1],
@@ -496,8 +505,8 @@ function drawTerrain(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette
         [1, 0],
       ];
       const [dx, dy] = dirs.find(([a, b]) => g(x + a, y + b) === target) ?? [0, -1];
-      const top = v > 0 ? pal.high : pal.low;
-      const bottom = pal.ground[0];
+      const top = v === 1.5 ? shade(pal.high, 0.22) : v > 0 ? pal.high : pal.low;
+      const bottom = v === 1.5 ? pal.high : pal.ground[0];
       const gr = ctx.createLinearGradient(
         x + 0.5 - dx * 0.5,
         y + 0.5 - dy * 0.5,
@@ -1033,7 +1042,15 @@ function drawNight(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
     if (s.time - p.firedAt < 0.12) light(p.x + Math.cos(p.facing) * 0.5, p.y + Math.sin(p.facing) * 0.5, 3, 1);
   }
   for (const b of s.blasts) light(b.x, b.y, b.r * 2.6 * (1 - b.age / 0.6) + 0.5, 1);
-  for (const b of s.bullets) light(b.x, b.y, b.weapon === "rocket" ? 1.6 : 0.5, 0.8);
+  for (const b of s.bullets) light(b.x, b.y, b.weapon === "rocket" || b.weapon === "cannon" ? 1.6 : 0.5, 0.8);
+  for (const v of s.vehicles) {
+    if (v.phase === "wreck") light(v.x, v.y, 1.8 * flicker(v.id), 0.9);
+    else {
+      light(v.x, v.y, 1.4, 0.7);
+      // Headlights / searchlight ahead of the gun
+      light(v.x + Math.cos(v.turret) * 1.6, v.y + Math.sin(v.turret) * 1.6, 1.5, 0.75);
+    }
+  }
   for (const k of s.pickups) light(k.x, k.y, 0.7, 0.5);
   if (s.theme === "city") {
     for (const n of neonSigns(s)) light((n.x0 + n.x1) / 2 + n.nx * 0.5, (n.y0 + n.y1) / 2 + n.ny * 0.5, 1.7, 0.7);
@@ -2076,6 +2093,7 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
     if (p.death) drawDeath(ctx, s, p, p.death);
     return;
   }
+  if (p.vehicle !== null) return; // inside: the vehicle is drawn instead
   const R = RADIUS;
   // Drawn a bit larger than the hit circle so they read well on a phone;
   // bigger the higher they are (towers, hills, mid-jump). Ducking, they lie
@@ -2345,6 +2363,388 @@ function drawCrawler(ctx: CanvasRenderingContext2D, p: Soldier, gait: { amp: num
   ctx.beginPath();
   ctx.ellipse(R * 0.42, 0, R * 0.34, R * 0.3, 0, 0, Math.PI * 2);
   ctx.stroke();
+}
+
+/* ------------------------------------------------------------------ */
+/* Vehicles                                                            */
+/* ------------------------------------------------------------------ */
+
+/** Up in the air (drawn above everything on the ground). */
+const airborne = (v: Vehicle) => v.alt > 0.35;
+
+/** Where a vehicle is about to land: a pulsing ring and cross on the ground. */
+function drawDropZone(ctx: CanvasRenderingContext2D, v: Vehicle, now: number) {
+  const pulse = 0.5 + 0.5 * Math.sin(now / 150);
+  ctx.save();
+  ctx.translate(v.to.x, v.to.y);
+  ctx.strokeStyle = `rgba(255,210,61,${0.5 + 0.4 * pulse})`;
+  ctx.lineWidth = 0.06;
+  ctx.setLineDash([0.15, 0.1]);
+  ctx.beginPath();
+  ctx.arc(0, 0, 0.7 + pulse * 0.1, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  line(ctx, -0.25, -0.25, 0.25, 0.25);
+  line(ctx, -0.25, 0.25, 0.25, -0.25);
+  ctx.restore();
+}
+
+function drawVehicle(ctx: CanvasRenderingContext2D, s: BattleState, v: Vehicle, now: number) {
+  const fade =
+    v.phase === "wreck" ? Math.min(1, WRECK_TIME - v.t) : v.phase === "leaving" && v.kind === "tank" ? 1 - v.t / LEAVE_FADE : 1;
+  if (fade <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = fade;
+  if (v.kind === "tank") drawTank(ctx, s, v);
+  else drawHeli(ctx, s, v, now);
+  drawVehicleSmoke(ctx, v, now);
+  ctx.restore();
+  drawVehicleMarks(ctx, s, v, now);
+}
+
+/** Smoke when it's badly hurt; fire once it's a wreck. */
+function drawVehicleSmoke(ctx: CanvasRenderingContext2D, v: Vehicle, now: number) {
+  const wreck = v.phase === "wreck";
+  if (!wreck && v.hp > VEHICLES[v.kind].hp * 0.5) return;
+  const lift = v.alt * 0.3;
+  for (let k = 0; k < 4; k++) {
+    const ph = (now / 800 + k / 4) % 1;
+    ctx.fillStyle = `rgba(55,55,55,${0.5 * (1 - ph)})`;
+    ctx.beginPath();
+    ctx.arc(v.x + Math.sin(k * 2.1 + now / 500) * 0.12, v.y - lift - ph * 1.0, 0.12 + ph * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (!wreck) return;
+  for (let k = 0; k < 5; k++) {
+    const f = 0.6 + 0.4 * Math.sin(now / 60 + k * 1.7);
+    ctx.fillStyle = k % 2 ? `rgba(255,160,40,${0.8 * f})` : `rgba(255,230,120,${0.7 * f})`;
+    ctx.beginPath();
+    ctx.arc(v.x + Math.cos(k * 1.3) * 0.25, v.y + Math.sin(k * 1.9) * 0.18 - 0.05, 0.1 + 0.08 * f, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/**
+ * On top of a vehicle: a pulsing ring (with the time left to grab it)
+ * while it's free; the driver's colour ring showing the fuel left, the
+ * gun's aim and a damage bar while it's driven.
+ */
+function drawVehicleMarks(ctx: CanvasRenderingContext2D, s: BattleState, v: Vehicle, now: number) {
+  const def = VEHICLES[v.kind];
+  const r = def.radius + 0.25;
+  const y = v.y - v.alt * 0.3;
+  if (v.phase === "waiting") {
+    const pulse = 0.5 + 0.5 * Math.sin(now / 200);
+    ctx.strokeStyle = `rgba(255,255,255,${0.3 + 0.4 * pulse})`;
+    ctx.lineWidth = 0.04;
+    ctx.beginPath();
+    ctx.arc(v.x, y, r + pulse * 0.08, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = "#ffd23d";
+    ctx.lineWidth = 0.06;
+    ctx.beginPath();
+    ctx.arc(v.x, y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, 1 - v.t / WAIT));
+    ctx.stroke();
+  }
+  if (v.phase === "driven" && v.driver !== null) {
+    const p = s.soldiers[v.driver];
+    ctx.strokeStyle = hexAlpha(p.color, 0.9);
+    ctx.lineWidth = 0.06;
+    ctx.beginPath();
+    ctx.arc(v.x, y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, v.fuel / def.fuel));
+    ctx.stroke();
+    const c = s.controls[v.driver];
+    if (c.aiming && Math.hypot(c.aim.x, c.aim.y) > 0.15) {
+      const reach = v.kind === "tank" ? 0.85 : 0.6;
+      ctx.strokeStyle = hexAlpha(p.color, 0.55);
+      ctx.lineWidth = 0.04;
+      ctx.setLineDash([0.12, 0.12]);
+      const dx = Math.cos(v.turret);
+      const dy = Math.sin(v.turret);
+      line(ctx, v.x + dx * reach, y + dy * reach, v.x + dx * 3.2, y + dy * 3.2);
+      ctx.setLineDash([]);
+    }
+  }
+  if ((v.phase === "waiting" || v.phase === "driven") && v.hp < def.hp) {
+    const w = 0.9;
+    const by = y - def.radius - 0.32;
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(v.x - w / 2 - 0.02, by - 0.02, w + 0.04, 0.11);
+    const k = Math.max(0, v.hp / def.hp);
+    ctx.fillStyle = k > 0.5 ? "#ffd23d" : "#ff6b3d";
+    ctx.fillRect(v.x - w / 2, by, w * k, 0.07);
+  }
+}
+
+function drawStar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let k = 0; k < 10; k++) {
+    const a = -Math.PI / 2 + (k * Math.PI) / 5;
+    const rr = k % 2 ? r * 0.42 : r;
+    ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** A commando's helmet poking out of a hatch or a cockpit. */
+function drawHatchHelmet(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string) {
+  ctx.fillStyle = "#4b5530";
+  ctx.strokeStyle = "rgba(0,0,0,0.6)";
+  ctx.lineWidth = 0.03;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = r * 0.4;
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.62, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+/** Top-down tank: tracks, hull, turret and gun; under a parachute while it drops in. */
+function drawTank(ctx: CanvasRenderingContext2D, s: BattleState, v: Vehicle) {
+  const wreck = v.phase === "wreck";
+  const a = v.alt;
+  const body = wreck ? "#2f2b27" : "#5d6b3b";
+  const dark = wreck ? "#1c1a18" : "#3c4626";
+  const driver = v.driver !== null ? s.soldiers[v.driver] : null;
+
+  // Shadow (smaller and fainter while it's still high up)
+  ctx.save();
+  ctx.translate(v.x + 0.08 + a * 0.5, v.y + 0.1 + a * 0.8);
+  ctx.rotate(v.heading);
+  ctx.fillStyle = `rgba(0,0,0,${0.35 * (1 - a * 0.5)})`;
+  const k0 = 1 - a * 0.3;
+  ctx.beginPath();
+  ctx.roundRect(-0.62 * k0, -0.5 * k0, 1.24 * k0, 1 * k0, 0.12);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(v.x, v.y);
+  const k = 1 + a * 0.6;
+  ctx.scale(k, k);
+  ctx.rotate(v.heading);
+  // Tracks, their treads rolling as it drives
+  const tread = (((v.tread * 3) % 0.16) + 0.16) % 0.16;
+  for (const y0 of [-0.5, 0.3]) {
+    ctx.fillStyle = "#26262a";
+    ctx.beginPath();
+    ctx.roundRect(-0.62, y0, 1.24, 0.2, 0.08);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.13)";
+    ctx.lineWidth = 0.03;
+    for (let x = -0.6 + tread; x < 0.6; x += 0.16) line(ctx, x, y0 + 0.02, x, y0 + 0.18);
+  }
+  // Hull
+  ctx.fillStyle = body;
+  ctx.strokeStyle = "rgba(0,0,0,0.55)";
+  ctx.lineWidth = 0.04;
+  ctx.beginPath();
+  ctx.roundRect(-0.55, -0.34, 1.1, 0.68, 0.08);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = "rgba(255,255,255,0.1)";
+  ctx.fillRect(0.38, -0.32, 0.15, 0.64);
+  ctx.strokeStyle = "rgba(0,0,0,0.3)";
+  ctx.lineWidth = 0.025;
+  for (let g = 0; g < 3; g++) line(ctx, -0.48 + g * 0.07, -0.2, -0.48 + g * 0.07, 0.2);
+  // The driver's colour on the back, or a white star while it's free.
+  if (driver) {
+    ctx.fillStyle = driver.color;
+    ctx.fillRect(-0.55, -0.34, 0.07, 0.68);
+  } else if (!wreck) drawStar(ctx, -0.22, 0, 0.13, "rgba(255,255,255,0.75)");
+  if (s.time - v.hitAt < 0.07) {
+    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    ctx.fillRect(-0.55, -0.34, 1.1, 0.68);
+  }
+  // Turret and gun, recoiling when it fires (knocked askew on a wreck)
+  ctx.rotate(v.turret - v.heading + (wreck ? 0.6 : 0));
+  const recoil = Math.max(0, 1 - (s.time - v.firedAt) / 0.3) * 0.14;
+  ctx.fillStyle = dark;
+  ctx.fillRect(0.12 - recoil, -0.055, 0.66, 0.11);
+  ctx.fillRect(0.74 - recoil, -0.08, 0.1, 0.16);
+  ctx.fillStyle = shade(body, 0.1);
+  ctx.strokeStyle = "rgba(0,0,0,0.55)";
+  ctx.lineWidth = 0.04;
+  ctx.beginPath();
+  ctx.roundRect(-0.3, -0.25, 0.55, 0.5, 0.15);
+  ctx.fill();
+  ctx.stroke();
+  if (driver) drawHatchHelmet(ctx, -0.1, 0.08, 0.11, driver.color);
+  else {
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.arc(-0.1, 0.08, 0.09, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (s.time - v.firedAt < 0.07) {
+    ctx.fillStyle = "#fff3a0";
+    ctx.beginPath();
+    ctx.moveTo(0.84 - recoil, -0.14);
+    ctx.lineTo(1.2 - recoil, 0);
+    ctx.lineTo(0.84 - recoil, 0.14);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Parachute above it while it drops (it collapses and drifts off as it lands)
+  if (v.phase === "arriving") {
+    const show = Math.min(1, a / 0.15);
+    ctx.save();
+    ctx.globalAlpha *= 0.9 * show;
+    ctx.translate(v.x - (1 - show) * 0.5, v.y - 0.2 - a * 0.4);
+    ctx.scale(k, k);
+    const R = 0.95;
+    for (let p = 0; p < 8; p++) {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, R, (p / 8) * Math.PI * 2, ((p + 1) / 8) * Math.PI * 2);
+      ctx.closePath();
+      ctx.fillStyle = p % 2 ? "#e8e1cc" : "#7d8f4e";
+      ctx.fill();
+    }
+    ctx.strokeStyle = "rgba(0,0,0,0.3)";
+    ctx.lineWidth = 0.03;
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/** Top-down helicopter: fuselage, tail, cockpit, nose gun and spinning rotors. */
+function drawHeli(ctx: CanvasRenderingContext2D, s: BattleState, v: Vehicle, now: number) {
+  const wreck = v.phase === "wreck";
+  const a = v.alt;
+  const body = wreck ? "#2f2b27" : "#4f5f49";
+  const driver = v.driver !== null ? s.soldiers[v.driver] : null;
+  // Rotor: fast while the engine's running, idling while it waits, stopped on a wreck.
+  const fast = !wreck && v.phase !== "waiting";
+  const spin = wreck ? 0.7 : now / (fast ? 30 : 400);
+
+  // Shadow on the ground: further off and fainter the higher it flies.
+  ctx.save();
+  ctx.translate(v.x + 0.1 + a * 0.8, v.y + 0.12 + a * 1.1);
+  ctx.rotate(v.heading);
+  ctx.fillStyle = `rgba(0,0,0,${0.32 - a * 0.1})`;
+  ctx.beginPath();
+  ctx.ellipse(0.1, 0, 0.52, 0.3, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillRect(-1.0, -0.05, 0.9, 0.1);
+  if (fast) {
+    ctx.fillStyle = "rgba(0,0,0,0.08)";
+    ctx.beginPath();
+    ctx.arc(0.05, 0, 0.95, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(v.x, v.y - a * 0.3);
+  const k = 1 + a * 0.25;
+  ctx.scale(k, k);
+  ctx.rotate(v.heading);
+  // Skids (tucked out of sight once it's flying)
+  if (a < 0.5) {
+    ctx.strokeStyle = "#222";
+    ctx.lineWidth = 0.05;
+    for (const side of [-1, 1]) {
+      line(ctx, -0.35, side * 0.32, 0.45, side * 0.32);
+      line(ctx, -0.12, side * 0.32, -0.1, side * 0.2);
+      line(ctx, 0.25, side * 0.32, 0.25, side * 0.2);
+    }
+  }
+  // Tail boom, fin and tail rotor
+  ctx.fillStyle = shade(body, -0.15);
+  ctx.fillRect(-1.0, -0.055, 0.85, 0.11);
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.moveTo(-1.03, -0.05);
+  ctx.lineTo(-0.92, -0.22);
+  ctx.lineTo(-0.85, -0.05);
+  ctx.closePath();
+  ctx.fill();
+  ctx.save();
+  ctx.translate(-0.97, 0.1);
+  ctx.rotate(spin * 1.7);
+  ctx.strokeStyle = "#1e1e1e";
+  ctx.lineWidth = 0.035;
+  line(ctx, -0.15, 0, 0.15, 0);
+  ctx.restore();
+  // Fuselage, with the driver's colour band
+  ctx.fillStyle = body;
+  ctx.strokeStyle = "rgba(0,0,0,0.6)";
+  ctx.lineWidth = 0.04;
+  ctx.beginPath();
+  ctx.ellipse(0.1, 0, 0.52, 0.3, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  if (driver) {
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = driver.color;
+    ctx.fillRect(-0.2, -0.3, 0.1, 0.6);
+    ctx.restore();
+  }
+  if (s.time - v.hitAt < 0.07) {
+    ctx.fillStyle = "rgba(255,255,255,0.45)";
+    ctx.beginPath();
+    ctx.ellipse(0.1, 0, 0.52, 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Cockpit glass (with the pilot's helmet inside)
+  ctx.fillStyle = wreck ? "#1a1a1a" : "rgba(150,210,255,0.85)";
+  ctx.beginPath();
+  ctx.ellipse(0.42, 0, 0.17, 0.2, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (driver && !wreck) drawHatchHelmet(ctx, 0.38, 0, 0.08, driver.color);
+  if (!wreck) {
+    ctx.strokeStyle = "rgba(255,255,255,0.6)";
+    ctx.lineWidth = 0.03;
+    ctx.beginPath();
+    ctx.arc(0.42, 0, 0.13, -2.4, -1.4);
+    ctx.stroke();
+  }
+  // Nose gun, turning with the aim
+  ctx.save();
+  ctx.translate(0.55, 0);
+  ctx.rotate(v.turret - v.heading);
+  ctx.fillStyle = "#1f1f1f";
+  ctx.fillRect(0, -0.03, 0.28, 0.06);
+  if (s.time - v.firedAt < 0.05) {
+    ctx.fillStyle = "#fff3a0";
+    ctx.beginPath();
+    ctx.moveTo(0.28, -0.07);
+    ctx.lineTo(0.45, 0);
+    ctx.lineTo(0.28, 0.07);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+  // Main rotor: a blur disc when it's going fast, blades always
+  if (fast) {
+    ctx.fillStyle = "rgba(25,25,25,0.16)";
+    ctx.beginPath();
+    ctx.arc(0.05, 0, 0.95, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.strokeStyle = fast ? "rgba(20,20,20,0.7)" : "#1e1e1e";
+  ctx.lineWidth = 0.07;
+  for (let b = 0; b < 4; b++) {
+    const ang = spin + (b * Math.PI) / 2;
+    const len = wreck ? 0.35 + (b % 2) * 0.3 : 0.95;
+    line(ctx, 0.05, 0, 0.05 + Math.cos(ang) * len, Math.sin(ang) * len);
+  }
+  ctx.fillStyle = "#333";
+  ctx.beginPath();
+  ctx.arc(0.05, 0, 0.07, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
 /* ------------------------------------------------------------------ */
@@ -2663,7 +3063,7 @@ function drawFallen(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, d
 
 /** Aiming line; a laser for the sniper, a landing circle for bombs. */
 function drawAimGuide(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier) {
-  if (p.down > 0 || p.out || s.phase === "over") return;
+  if (p.down > 0 || p.out || p.vehicle !== null || s.phase === "over") return;
   const c = s.controls[p.index];
   if (p.weapon === "sniper" && c.target) {
     // Laser to the crosshair (hidden while you're hiding in a bush)
@@ -2761,6 +3161,26 @@ function drawBullets(ctx: CanvasRenderingContext2D, s: BattleState) {
       ctx.restore();
       continue;
     }
+    if (b.weapon === "cannon") {
+      // A shell with a glowing tracer behind it
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(Math.atan2(b.vy, b.vx));
+      ctx.fillStyle = "rgba(255,190,90,0.4)";
+      ctx.beginPath();
+      ctx.ellipse(-0.28, 0, 0.32, 0.07, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#3a3a32";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 0.13, 0.065, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffcf6b";
+      ctx.beginPath();
+      ctx.arc(-0.11, 0, 0.04, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      continue;
+    }
     const sniper = b.weapon === "sniper";
     ctx.strokeStyle = sniper ? "rgba(255,255,255,0.9)" : "#ffe08a";
     ctx.lineWidth = sniper ? 0.05 : 0.07;
@@ -2830,7 +3250,12 @@ function drawTexts(ctx: CanvasRenderingContext2D, s: BattleState, zones: Zone[])
     ctx.save();
     // Face the player it's for, and float away from them.
     const off = 0.7 + k * 0.5;
-    ctx.translate(p.x + Math.sin(rot) * off, p.y - Math.cos(rot) * off);
+    // Kept inside the battlefield, so a commando in a corner can still read it.
+    const m = 1.5;
+    ctx.translate(
+      Math.max(m, Math.min(COLS - m, p.x + Math.sin(rot) * off)),
+      Math.max(m * 0.6, Math.min(ROWS - m * 0.6, p.y - Math.cos(rot) * off)),
+    );
     ctx.rotate(rot);
     ctx.globalAlpha = Math.min(1, (1 - k) * 2);
     ctx.font = "900 0.42px system-ui, sans-serif";
@@ -3020,9 +3445,12 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, z: Z
   ctx.roundRect(wb.x, wb.y, wb.w, wb.h, fs * 0.6);
   ctx.fill();
   ctx.stroke();
+  const veh = vehicleOf(s, p);
   // One row in a side strip (name, then the carried icons at the far end);
   // two rows across the ends.
   const nameY = wb.y + wb.h * (thin ? 0.5 : 0.33);
+  if (veh) drawVehicleButton(ctx, veh, wb, fs, p.color, thin);
+  else {
   ctx.save();
   ctx.translate(wb.x + fs * 1.2, nameY);
   drawPickupIcon(ctx, p.weapon === "pistol" ? "pistol" : p.weapon, fs * 0.75);
@@ -3056,6 +3484,7 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, z: Z
     ctx.fillStyle = p.color;
     ctx.fillText("⇄", wb.x + wb.w - fs * 0.5, wb.y + wb.h * 0.72);
   }
+  }
   const homes = stickHomesLocal(z);
   if (p.duck && p.down <= 0) {
     ctx.textAlign = "center";
@@ -3084,8 +3513,34 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, z: Z
   const rest = thin ? Math.min(R, D * 0.46) : R;
   const move = toScreen(z, homes.move.x, homes.move.y);
   const aim = toScreen(z, homes.aim.x, homes.aim.y);
-  drawStick(ctx, sticks.move, move, R, rest, p.color, "MOVE", z.rot, "2× JUMP · 3× CRAWL");
+  drawStick(ctx, sticks.move, move, R, rest, p.color, "MOVE", z.rot, veh ? "2× TAP: GET OUT" : "2× JUMP · 3× CRAWL");
   drawStick(ctx, sticks.aim, aim, R, rest, p.color, p.weapon === "grenade" ? "AIM · LET GO" : "AIM + FIRE", z.rot);
+}
+
+/** While driving, the weapon button shows the vehicle and its fuel running down. */
+function drawVehicleButton(
+  ctx: CanvasRenderingContext2D,
+  v: Vehicle,
+  wb: { x: number; y: number; w: number; h: number },
+  fs: number,
+  color: string,
+  thin: boolean,
+) {
+  const def = VEHICLES[v.kind];
+  const y = wb.y + wb.h * (thin ? 0.5 : 0.33);
+  ctx.font = `900 ${fs}px system-ui, sans-serif`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#ffd23d";
+  ctx.fillText(`${def.name.toUpperCase()} ${Math.ceil(Math.max(0, v.fuel))}s`, wb.x + fs * 0.6, y);
+  const k = Math.max(0, v.fuel) / def.fuel;
+  const x0 = thin ? wb.x + wb.w * 0.55 : wb.x + fs * 0.6;
+  const x1 = wb.x + wb.w - fs * 0.6;
+  const by = thin ? y - fs * 0.15 : wb.y + wb.h * 0.72 - fs * 0.15;
+  ctx.fillStyle = "rgba(255,255,255,0.15)";
+  ctx.fillRect(x0, by, x1 - x0, fs * 0.3);
+  ctx.fillStyle = k > 0.25 ? color : "#ff4d4d";
+  ctx.fillRect(x0, by, (x1 - x0) * k, fs * 0.3);
 }
 
 function drawStick(
