@@ -41,7 +41,7 @@ export const GAMES: GameInfo[] = [
     slug: "commandos",
     title: "Commando Clash",
     tagline: "Grab a gun, take cover, climb the tower. Last one standing.",
-    players: "2 players",
+    players: "2–4 players",
     colors: ["#ff4d6d", "#5b6b3c", "#9c6b38", "#3d9bff"],
   },
   {

@@ -7,16 +7,21 @@ import {
   MAX_ARMOR,
   MAX_ENERGY,
   RADIUS,
+  RESPAWN_TIME,
   tileAt,
+  isThin,
+  layout,
+  toScreen,
   view,
   WEAPONS,
-  zoneHeight,
   type BattleState,
+  type Death,
   type Grenade,
   type Pickup,
   type PickupKind,
   type Soldier,
   type WeaponId,
+  type Zone,
 } from "./engine";
 import { COLS, ROWS, type Theme, type Tile } from "./maps";
 import { PALETTES, type Palette } from "./themes";
@@ -40,28 +45,29 @@ export interface SticksView {
 /* Stick layout (shared with the input code)                           */
 /* ------------------------------------------------------------------ */
 
-export const stickRadius = (s: { w: number; h: number }) => Math.min(zoneHeight(s) * 0.3, s.w * 0.17);
+/** The same size for every seat, so the sticks feel the same wherever you sit. */
+export const stickRadius = (s: { w: number; h: number }) => Math.min(s.h * 0.057, s.w * 0.17);
 
-/** Resting spots of a player's two sticks (screen px). */
-export function stickHomes(s: { w: number; h: number }, player: number) {
-  const z = zoneHeight(s);
-  const y = z * 0.64;
-  const toScreen = (x: number) => (player === 0 ? { x, y: s.h - z + y } : { x: s.w - x, y: z - y });
-  return { move: toScreen(s.w * 0.25), aim: toScreen(s.w * 0.75) };
+/** Resting spots of a player's two sticks (zone coordinates). */
+function stickHomesLocal(z: Zone) {
+  if (isThin(z)) return { move: { x: z.len * 0.17, y: z.depth * 0.5 }, aim: { x: z.len * 0.83, y: z.depth * 0.5 } };
+  return { move: { x: z.len * 0.25, y: z.depth * 0.64 }, aim: { x: z.len * 0.75, y: z.depth * 0.64 } };
 }
 
-/** The weapon button in a player's HUD (zone coordinates, then screen). */
-function weaponButtonLocal(s: { w: number; h: number }) {
-  const z = zoneHeight(s);
-  return { x: s.w * 0.55, y: z * 0.03, w: s.w * 0.42, h: z * 0.3 };
-}
+/** How deep the HUD rows of a wide zone are drawn (a very deep zone keeps them compact). */
+const hudDepth = (z: Zone) => Math.min(z.depth, z.len * 0.4);
 
-export function weaponButton(s: { w: number; h: number }, player: number) {
-  const r = weaponButtonLocal(s);
-  const z = zoneHeight(s);
-  return player === 0
-    ? { x: r.x, y: s.h - z + r.y, w: r.w, h: r.h }
-    : { x: s.w - r.x - r.w, y: z - r.y - r.h, w: r.w, h: r.h };
+/** The middle stretch of a side strip, between the sticks, that holds its HUD. */
+const thinHud = (z: Zone) => ({ x0: z.len * 0.33, x1: z.len * 0.67 });
+
+/** The weapon button in a player's HUD (zone coordinates). */
+export function weaponButtonLocal(z: Zone) {
+  if (isThin(z)) {
+    const { x0, x1 } = thinHud(z);
+    return { x: x0, y: z.depth * 0.4, w: x1 - x0, h: z.depth * 0.5 };
+  }
+  const d = hudDepth(z);
+  return { x: z.len * 0.55, y: d * 0.03, w: z.len * 0.42, h: d * 0.3 };
 }
 
 /* ------------------------------------------------------------------ */
@@ -91,9 +97,9 @@ export function drawBattle(
   for (const p of s.soldiers) drawScope(ctx, s, p, now);
   ctx.restore();
 
-  drawZone(ctx, s, 0, sticks[0]);
-  drawZone(ctx, s, 1, sticks[1]);
-  if (s.phase === "countdown") drawCountdown(ctx, s);
+  const zones = layout(s).zones;
+  zones.forEach((z, i) => drawZone(ctx, s, i, z, sticks[i]));
+  if (s.phase === "countdown") drawCountdown(ctx, s, zones);
 }
 
 /* ------------------------------------------------------------------ */
@@ -131,6 +137,7 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
     for (let x = 0; x < COLS; x++) {
       const t = tile(s, x, y);
       if (t === "s") drawSandbags(ctx, s, pal, x, y);
+      else if (t === "w") drawLowWall(ctx, s, pal, x, y);
       else if (t === "c") drawCrate(ctx, x, y, s.crateHp[y * COLS + x]);
       else if (t === "x") drawBarrel(ctx, x, y);
       else if (t === "o") drawRock(ctx, s, pal, x, y);
@@ -174,7 +181,7 @@ function drawField(ctx: CanvasRenderingContext2D, s: BattleState, now: number) {
   if (s.night) drawNight(ctx, s, now);
   if (s.night && s.theme === "city") drawNeon(ctx, s, now);
   drawWeather(ctx, s, now);
-  drawTexts(ctx, s);
+  drawTexts(ctx, s, layout(s).zones);
 }
 
 /** Little touches on each ground tile, in the map's style. */
@@ -1562,6 +1569,93 @@ function drawSandbags(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palett
   }
 }
 
+/** Low wall colours: top of the coping, then the face. */
+function lowWallColors(s: BattleState, pal: Palette): [string, string] {
+  if (s.theme === "city") return ["#b06a50", "#73402f"]; // brick
+  if (s.theme === "desert" || s.theme === "beach") return ["#dcb985", "#9e7a4c"]; // adobe
+  return [pal.rock[0], pal.rock[1]]; // dry stone
+}
+
+/**
+ * A waist-high wall: a narrower band than a building wall, joined up with
+ * its neighbours into runs, its top lifted a little so it reads as having
+ * height (but nowhere near a building's).
+ */
+function drawLowWall(ctx: CanvasRenderingContext2D, s: BattleState, pal: Palette, x: number, y: number) {
+  const isWall = (cx: number, cy: number) => tile(s, cx, cy) === "w";
+  const l = isWall(x - 1, y);
+  const r = isWall(x + 1, y);
+  const u = isWall(x, y - 1);
+  const d = isWall(x, y + 1);
+  const across = l || r || !(u || d);
+  const down = u || d;
+  const h = 0.27; // half the thickness
+  const lift = 0.13;
+  const runs: [number, number, number, number][] = [];
+  if (across) {
+    const x0 = l ? x : down ? x + 0.5 - h : x + 0.05;
+    const x1 = r ? x + 1 : down ? x + 0.5 + h : x + 0.95;
+    runs.push([x0, y + 0.5 - h, x1, y + 0.5 + h]);
+  }
+  if (down) {
+    const y0 = u ? y : across ? y + 0.5 - h : y + 0.05;
+    const y1 = d ? y + 1 : across ? y + 0.5 + h : y + 0.95;
+    runs.push([x + 0.5 - h, y0, x + 0.5 + h, y1]);
+  }
+  const [top, face] = lowWallColors(s, pal);
+  // Shadow, then the face showing below the top, then the top.
+  ctx.fillStyle = "rgba(0,0,0,0.28)";
+  for (const [x0, y0, x1, y1] of runs) ctx.fillRect(x0 + 0.08, y0 + 0.06, x1 - x0, y1 - y0);
+  ctx.fillStyle = face;
+  for (const [x0, y0, x1, y1] of runs) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  ctx.fillStyle = top;
+  for (const [x0, y0, x1, y1] of runs) ctx.fillRect(x0, y0 - lift, x1 - x0, y1 - y0);
+  // The top built of separate stones (or bricks in the city), two rows across, in varied shades.
+  const brick = s.theme === "city";
+  ctx.strokeStyle = "rgba(0,0,0,0.3)";
+  ctx.lineWidth = 0.02;
+  for (const [x0, y0, x1, y1] of runs) {
+    const long = x1 - x0 >= y1 - y0;
+    const len = long ? x1 - x0 : y1 - y0;
+    const thick = long ? y1 - y0 : x1 - x0;
+    for (let row = 0; row < 2; row++) {
+      const n = Math.max(1, Math.round(len / (brick ? 0.3 : 0.24)));
+      const off = row % 2 ? 0.5 : 0;
+      for (let k = -1; k < n; k++) {
+        const a = Math.max(0, ((k + off) * len) / n);
+        const b = Math.min(len, ((k + 1 + off) * len) / n);
+        if (b - a < 0.05) continue;
+        const tone = (hash(x * 7 + k + row * 3, y * 5 + row) % 7) / 7 - 0.5;
+        ctx.fillStyle = shade(top, tone * (brick ? 0.18 : 0.3));
+        const g = 0.015;
+        const c0 = a + g;
+        const c1 = row * (thick / 2) + g;
+        const w = b - a - g * 2;
+        const hgt = thick / 2 - g * 2;
+        ctx.beginPath();
+        if (long) ctx.roundRect(x0 + c0, y0 - lift + c1, w, hgt, brick ? 0.02 : 0.06);
+        else ctx.roundRect(x0 + c1, y0 - lift + c0, hgt, w, brick ? 0.02 : 0.06);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.strokeStyle = "rgba(0,0,0,0.45)";
+    ctx.lineWidth = 0.03;
+    line(ctx, x0, y1 - lift, x1, y1 - lift);
+    ctx.strokeStyle = "rgba(0,0,0,0.3)";
+    ctx.lineWidth = 0.02;
+  }
+  if (s.theme === "snow") {
+    // A cap of snow along the top.
+    ctx.fillStyle = "#f4f7fa";
+    for (const [x0, y0, x1, y1] of runs) {
+      ctx.beginPath();
+      ctx.roundRect(x0 + 0.03, y0 - lift + 0.03, x1 - x0 - 0.06, (y1 - y0) * 0.6, 0.08);
+      ctx.fill();
+    }
+  }
+}
+
 function drawCrate(ctx: CanvasRenderingContext2D, x: number, y: number, hp: number) {
   const i = 0.08;
   shadowRect(ctx, x + i, y + i, 1 - i * 2, 1 - i * 2, 0.04);
@@ -1978,35 +2072,20 @@ function gaitOf(p: Soldier, now: number) {
 }
 
 function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, now: number) {
-  if (p.out && p.down <= 0) return;
-  const R = RADIUS;
-  // Drawn a bit larger than the hit circle so they read well on a phone;
-  // bigger the higher they are (towers, hills, mid-jump), smaller ducking.
-  const hop = p.air > 0 ? Math.sin(Math.PI * (1 - p.air / 0.5)) : 0;
-  const up =
-    (p.z >= 1.5 ? 1.18 : p.z >= 0.75 ? 1.1 : p.z <= -0.75 ? 0.94 : 1) * 1.25 * (1 + 0.32 * hop) * (p.duck ? 0.8 : 1);
-  ctx.save();
-  ctx.translate(p.x, p.y);
-
   if (p.down > 0 || p.out) {
-    // Knocked out: flat on the ground, fading.
-    ctx.globalAlpha = Math.max(0.25, Math.min(1, p.down));
-    ctx.rotate(p.facing + Math.PI / 2);
-    ctx.fillStyle = "rgba(0,0,0,0.3)";
-    ctx.beginPath();
-    ctx.ellipse(0.05, 0.05, R * 0.9, R * 1.6, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = shade(p.color, -0.35);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, R * 0.8, R * 1.4, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#4b5530";
-    ctx.beginPath();
-    ctx.arc(0, -R * 1.1, R * 0.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+    if (p.death) drawDeath(ctx, s, p, p.death);
     return;
   }
+  const R = RADIUS;
+  // Drawn a bit larger than the hit circle so they read well on a phone;
+  // bigger the higher they are (towers, hills, mid-jump). Ducking, they lie
+  // flat and crawl.
+  const hop = p.air > 0 ? Math.sin(Math.PI * (1 - p.air / 0.5)) : 0;
+  const prone = p.duck && p.air <= 0;
+  const up =
+    (p.z >= 1.5 ? 1.18 : p.z >= 0.75 ? 1.1 : p.z <= -0.75 ? 0.94 : 1) * 1.25 * (1 + 0.32 * hop) * (prone ? 0.92 : 1);
+  ctx.save();
+  ctx.translate(p.x, p.y);
 
   const hidden = concealed(s, p);
   const sinceFire = s.time - p.firedAt;
@@ -2036,16 +2115,65 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
     ctx.restore();
   }
   // Shadow (longer when up a tower)
-  ctx.fillStyle = "rgba(0,0,0,0.35)";
-  ctx.beginPath();
   const lift = (p.z >= 1.5 ? 0.12 : p.z >= 0.75 ? 0.05 : 0) + hop * 0.28;
-  ctx.ellipse(0.06 + lift, 0.08 + lift * 1.2, R * 1.05 * (1 - hop * 0.3), R * 0.95 * (1 - hop * 0.3), 0, 0, Math.PI * 2);
-  ctx.fill();
+  if (!prone) {
+    ctx.fillStyle = "rgba(0,0,0,0.35)";
+    ctx.beginPath();
+    ctx.ellipse(0.06 + lift, 0.08 + lift * 1.2, R * 1.05 * (1 - hop * 0.3), R * 0.95 * (1 - hop * 0.3), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   ctx.rotate(p.facing);
+  const gun = GUN[p.weapon];
+  if (prone) drawCrawler(ctx, p, gaitOf(p, now), lift);
+  else drawStanding(ctx, p, gaitOf(p, now));
+  // Muzzle flash
+  if (sinceFire < 0.05 && p.weapon !== "grenade") {
+    ctx.fillStyle = "#fff3a0";
+    ctx.beginPath();
+    const mx = (prone ? R * 0.85 : R * 0.65) + gun.len;
+    const my = prone ? R * 0.1 : R * 0.15;
+    ctx.moveTo(mx, my - 0.1);
+    ctx.lineTo(mx + 0.22, my);
+    ctx.lineTo(mx, my + 0.1);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Hit flash
+  if (s.time - p.hitAt < 0.1) {
+    ctx.fillStyle = "rgba(255,255,255,0.6)";
+    ctx.beginPath();
+    if (prone) ctx.ellipse(-R * 0.45, 0, R * 1.15, R * 0.6, 0, 0, Math.PI * 2);
+    else ctx.ellipse(0, 0, R * 0.8, R * 1.05, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  if (!hidden) {
+    // Energy bar under the soldier.
+    const bw = 0.62;
+    const by = p.y + R * up + 0.1;
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(p.x - bw / 2 - 0.02, by - 0.02, bw + 0.04, 0.1);
+    const e = p.energy / MAX_ENERGY;
+    ctx.fillStyle = e > 0.5 ? "#7dff6b" : e > 0.25 ? "#ffd23d" : "#ff4d4d";
+    ctx.fillRect(p.x - bw / 2, by, bw * e, 0.06);
+  }
+  if (p.shield > 0) {
+    ctx.strokeStyle = "rgba(255,255,255,0.7)";
+    ctx.lineWidth = 0.04;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, R * up * 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+/** A commando on their feet, drawn facing +x (already rotated). */
+function drawStanding(ctx: CanvasRenderingContext2D, p: Soldier, gait: { amp: number; turn: number }) {
+  const R = RADIUS;
+  const gun = GUN[p.weapon];
   // Legs: while walking they stride out in front of and behind the body,
   // along the way the soldier is moving (they can walk sideways while aiming).
-  const gait = gaitOf(p, now);
   const swing = Math.sin(p.stride * Math.PI) * gait.amp;
   ctx.save();
   ctx.rotate(gait.turn);
@@ -2086,7 +2214,6 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
   ctx.fill();
   ctx.restore();
   // Gun
-  const gun = GUN[p.weapon];
   ctx.fillStyle = gun.color;
   ctx.fillRect(R * 0.25, -gun.wid / 2 + R * 0.15, gun.len + R * 0.4, gun.wid);
   if (p.weapon === "sniper") {
@@ -2117,42 +2244,420 @@ function drawSoldier(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, 
   ctx.beginPath();
   ctx.arc(R * 0.05, 0, R * 0.38, 0, Math.PI * 2);
   ctx.stroke();
-  // Muzzle flash
-  if (sinceFire < 0.05 && p.weapon !== "grenade") {
-    ctx.fillStyle = "#fff3a0";
+}
+
+/**
+ * A commando lying flat (ducking), drawn facing +x: head and gun in front,
+ * body and legs stretched out behind. Moving, they crawl: one elbow reaches
+ * forward while the opposite knee draws up, then the other pair.
+ */
+function drawCrawler(ctx: CanvasRenderingContext2D, p: Soldier, gait: { amp: number }, lift: number) {
+  const R = RADIUS;
+  const c = Math.sin(p.stride * Math.PI * 0.8) * gait.amp;
+  // Shadow the shape of the body.
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.beginPath();
+  ctx.ellipse(-R * 0.6 + 0.05 + lift, 0.06 + lift, R * 1.75, R * 0.85, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const limb = (pts: number[][], width: number, color: string) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
     ctx.beginPath();
-    const mx = R * 0.65 + gun.len;
-    ctx.moveTo(mx, R * 0.15 - 0.1);
-    ctx.lineTo(mx + 0.22, R * 0.15);
-    ctx.lineTo(mx, R * 0.15 + 0.1);
-    ctx.closePath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (const [x, y] of pts.slice(1)) ctx.lineTo(x, y);
+    ctx.stroke();
+  };
+  // Legs trail behind; on its turn a knee draws up and out to the side.
+  for (const side of [-1, 1]) {
+    const k = Math.max(0, c * side);
+    const hip = [-R * 1.15, side * R * 0.26];
+    const knee = [-R * 1.75 + k * R * 0.35, side * R * (0.36 + k * 0.55)];
+    const foot = [-R * 2.3 + k * R * 0.55, side * R * (0.42 + k * 0.3)];
+    limb([hip, knee, foot], R * 0.36, shade(p.color, -0.45));
+    ctx.save();
+    ctx.translate(foot[0] - R * 0.08, foot[1]);
+    ctx.rotate(side * k * 0.6);
+    ctx.fillStyle = "#2a2018";
+    ctx.strokeStyle = "rgba(255,240,210,0.45)";
+    ctx.lineWidth = 0.025;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, R * 0.3, R * 0.19, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+  // Body flat on the ground, rocking a little with each pull.
+  ctx.save();
+  ctx.rotate(c * 0.07);
+  ctx.fillStyle = shade(p.color, -0.15);
+  ctx.strokeStyle = "rgba(0,0,0,0.6)";
+  ctx.lineWidth = 0.04;
+  ctx.beginPath();
+  ctx.ellipse(-R * 0.45, 0, R * 1.05, R * 0.58, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Backpack on top
+  ctx.fillStyle = "#5a5a3a";
+  ctx.beginPath();
+  ctx.roundRect(-R * 1.05, -R * 0.32, R * 0.75, R * 0.64, R * 0.12);
+  ctx.fill();
+  ctx.restore();
+  // Arms: elbows out to the sides, reaching forward in turn (opposite to the knees).
+  const hands = [-1, 1].map((side) => {
+    const k = Math.max(0, -c * side);
+    const hand = [R * 0.85 + k * R * 0.3, side * R * 0.3];
+    limb(
+      [[R * 0.1, side * R * 0.42], [R * 0.4 + k * R * 0.35, side * R * (0.72 + k * 0.08)], hand],
+      R * 0.3,
+      shade(p.color, -0.3),
+    );
+    return hand;
+  });
+  ctx.lineCap = "butt";
+  ctx.lineJoin = "miter";
+  // Gun laid forward along the ground
+  const gun = GUN[p.weapon];
+  ctx.fillStyle = gun.color;
+  ctx.fillRect(R * 0.45, R * 0.1 - gun.wid / 2, gun.len + R * 0.4, gun.wid);
+  if (p.weapon === "sniper") {
+    ctx.fillStyle = "#111";
+    ctx.fillRect(R * 0.75, R * 0.1 - 0.06, 0.16, 0.05);
+  }
+  ctx.fillStyle = "#e0b48a";
+  for (const [x, y] of hands) {
+    ctx.beginPath();
+    ctx.arc(x, y, R * 0.16, 0, Math.PI * 2);
     ctx.fill();
   }
-  // Hit flash
-  if (s.time - p.hitAt < 0.1) {
-    ctx.fillStyle = "rgba(255,255,255,0.6)";
+  // Helmet, head down
+  ctx.fillStyle = "#4b5530";
+  ctx.strokeStyle = "rgba(0,0,0,0.6)";
+  ctx.lineWidth = 0.04;
+  ctx.beginPath();
+  ctx.ellipse(R * 0.42, 0, R * 0.5, R * 0.46, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = p.color;
+  ctx.lineWidth = 0.06;
+  ctx.beginPath();
+  ctx.ellipse(R * 0.42, 0, R * 0.34, R * 0.3, 0, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+/* ------------------------------------------------------------------ */
+/* Deaths                                                              */
+/* ------------------------------------------------------------------ */
+
+/** A repeatable random number for one death (so every frame agrees). */
+function deathRand(p: Soldier, d: Death) {
+  return (k: number) => {
+    const v = Math.sin(d.at * 97.13 + p.index * 13.7 + k * 7.31) * 43758.5453;
+    return v - Math.floor(v);
+  };
+}
+
+/** Distance covered after t seconds by something launched at v that slows with friction k. */
+const glide = (v: number, k: number, t: number) => (v * (1 - Math.exp(-k * t))) / k;
+
+/** How far from (x, y) something can fly along angle a before a wall or tree stops it. */
+function freeRun(s: BattleState, x: number, y: number, a: number, max: number) {
+  let d = 0;
+  while (d < max) {
+    const t = tileAt(s, x + Math.cos(a) * (d + 0.1), y + Math.sin(a) * (d + 0.1));
+    if (t === "#" || t === "Y") break;
+    d += 0.1;
+  }
+  return d;
+}
+
+/**
+ * The death animation, by how they went down: blown apart by a blast,
+ * knocked flat on their back by a shot (helmet rolling off), or charred in
+ * lava. It fades before the respawn; someone who's out stays as a ghost.
+ */
+function drawDeath(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, d: Death) {
+  const t = s.time - d.at;
+  const fade = Math.min(1, Math.max(0, (RESPAWN_TIME - 0.15 - t) / 0.6));
+  const alpha = p.out ? Math.max(0.35, fade) : fade;
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  if (d.kind === "blast") drawBlownApart(ctx, s, p, d, t);
+  else drawFallen(ctx, s, p, d, t);
+  ctx.restore();
+}
+
+/** Blown up: helmet, gun, pack, arms, legs and boots fly every which way (mostly away from the blast). */
+function drawBlownApart(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, d: Death, t: number) {
+  const R = RADIUS;
+  const rand = deathRand(p, d);
+  const away = Math.atan2(d.dy, d.dx);
+  const coat = shade(p.color, -0.15);
+  const trousers = shade(p.color, -0.45);
+  const sleeve = shade(p.color, -0.3);
+  const gun = GUN[p.weapon];
+
+  // Smoke where they stood, thinning out.
+  for (let k = 0; k < 5; k++) {
+    const g = Math.min(1, t / 0.9);
+    const a = rand(50 + k) * Math.PI * 2;
+    const r = R * (0.6 + g * 1.6) * (0.6 + rand(60 + k) * 0.5);
+    ctx.fillStyle = `rgba(60,60,60,${0.35 * (1 - g)})`;
     ctx.beginPath();
-    ctx.ellipse(0, 0, R * 0.8, R * 1.05, 0, 0, Math.PI * 2);
+    ctx.arc(d.x + Math.cos(a) * g * 0.35, d.y + Math.sin(a) * g * 0.35 - g * 0.3, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Soot on the ground
+  ctx.fillStyle = "rgba(20,16,12,0.35)";
+  ctx.beginPath();
+  ctx.ellipse(d.x, d.y, R * 1.3, R * 1.1, rand(70) * 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  type Piece = (ctx: CanvasRenderingContext2D) => void;
+  const helmet: Piece = (c) => {
+    c.fillStyle = "#4b5530";
+    c.strokeStyle = "rgba(0,0,0,0.6)";
+    c.lineWidth = 0.04;
+    c.beginPath();
+    c.arc(0, 0, R * 0.5, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.strokeStyle = p.color;
+    c.lineWidth = 0.05;
+    c.beginPath();
+    c.arc(0, 0, R * 0.34, 0, Math.PI * 2);
+    c.stroke();
+  };
+  const torso: Piece = (c) => {
+    c.fillStyle = coat;
+    c.strokeStyle = "rgba(20,15,10,0.8)";
+    c.lineWidth = 0.04;
+    c.beginPath();
+    c.ellipse(0, 0, R * 0.62, R * 0.78, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "rgba(30,25,20,0.55)"; // scorched
+    c.beginPath();
+    c.ellipse(R * 0.2, -R * 0.15, R * 0.3, R * 0.25, 0.5, 0, Math.PI * 2);
+    c.fill();
+  };
+  const pack: Piece = (c) => {
+    c.fillStyle = "#5a5a3a";
+    c.beginPath();
+    c.roundRect(-R * 0.3, -R * 0.38, R * 0.6, R * 0.76, R * 0.1);
+    c.fill();
+  };
+  const limb =
+    (color: string, end: "hand" | "boot"): Piece =>
+    (c) => {
+      c.strokeStyle = color;
+      c.lineWidth = R * 0.32;
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(-R * 0.35, 0);
+      c.lineTo(R * 0.3, 0);
+      c.stroke();
+      c.lineCap = "butt";
+      c.fillStyle = end === "hand" ? "#e0b48a" : "#2a2018";
+      c.beginPath();
+      if (end === "hand") c.arc(R * 0.42, 0, R * 0.17, 0, Math.PI * 2);
+      else c.ellipse(R * 0.45, 0, R * 0.28, R * 0.18, 0, 0, Math.PI * 2);
+      c.fill();
+    };
+  const boot: Piece = (c) => {
+    c.fillStyle = "#2a2018";
+    c.strokeStyle = "rgba(255,240,210,0.45)";
+    c.lineWidth = 0.025;
+    c.beginPath();
+    c.ellipse(0, 0, R * 0.3, R * 0.19, 0, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+  };
+  const rifle: Piece = (c) => {
+    c.fillStyle = gun.color;
+    c.fillRect(-(gun.len + R * 0.4) / 2, -gun.wid / 2, gun.len + R * 0.4, gun.wid);
+  };
+  // [piece, speed, height] — heavy bits don't go as far.
+  const pieces: [Piece, number, number][] = [
+    [torso, 1.4, 0.5],
+    [pack, 2.6, 0.8],
+    [helmet, 4.6, 1.4],
+    [rifle, 3.8, 1],
+    [limb(sleeve, "hand"), 4, 1.1],
+    [limb(sleeve, "hand"), 4.2, 1.2],
+    [limb(trousers, "boot"), 3.4, 0.9],
+    [limb(trousers, "boot"), 3.6, 1],
+    [boot, 4.8, 1.3],
+  ];
+  const FRICTION = 3.2;
+  pieces.forEach(([draw, speed, height], i) => {
+    // Spread round the blast direction; the torso barely moves.
+    const a = away + (rand(i) - 0.5) * (i === 0 ? 1 : 3.4);
+    const v = speed * 1.25 * (0.7 + rand(i + 10) * 0.6);
+    const run = Math.min(glide(v, FRICTION, t), freeRun(s, d.x, d.y, a, v / FRICTION) - 0.12);
+    const gx = d.x + Math.cos(a) * Math.max(0, run);
+    const gy = d.y + Math.sin(a) * Math.max(0, run);
+    // Up and down once, then a little bounce.
+    const air = height * 0.55;
+    const hop = t < air ? Math.sin((Math.PI * t) / air) * height * 0.45 : t < air * 1.5 ? Math.sin((Math.PI * (t - air)) / (air * 0.5)) * height * 0.08 : 0;
+    const spin = (rand(i + 20) - 0.5) * 26;
+    ctx.save();
+    ctx.translate(gx, gy);
+    // Shadow on the ground, then the piece itself raised (bigger) while in the air.
+    ctx.fillStyle = "rgba(0,0,0,0.3)";
+    ctx.beginPath();
+    ctx.ellipse(0.04 + hop * 0.3, 0.05 + hop * 0.4, R * 0.42, R * 0.32, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.scale(1 + hop * 0.5, 1 + hop * 0.5);
+    ctx.rotate(rand(i + 30) * Math.PI * 2 + glide(spin, FRICTION, t));
+    draw(ctx);
+    ctx.restore();
+  });
+}
+
+/**
+ * Shot down (knocked back and onto their back, arms out, helmet rolling off
+ * and gun dropped) or burnt in lava (the same, slumped where they stood,
+ * blackening in smoke).
+ */
+function drawFallen(ctx: CanvasRenderingContext2D, s: BattleState, p: Soldier, d: Death, t: number) {
+  const R = RADIUS;
+  const rand = deathRand(p, d);
+  const burnt = d.kind === "burn";
+  const knock = burnt ? 0 : d.weapon === "sniper" ? 0.9 : d.weapon === "shotgun" ? 0.7 : d.weapon === "mg" ? 0.35 : 0.28;
+  const slide = glide(knock * 7, 7, t);
+  const x = d.x + d.dx * slide;
+  const y = d.y + d.dy * slide;
+  const fall = 1 - Math.pow(1 - Math.min(1, t / 0.32), 3);
+  const char = burnt ? Math.min(1, t / 0.9) : 0;
+  const tint = (c: string) => (char > 0 ? mix(c, "#2b2522", char) : c);
+  const away = Math.atan2(d.dy, d.dx) + (rand(1) - 0.5) * 0.7 * fall;
+  const side = rand(2) < 0.5 ? -1 : 1;
+
+  ctx.save();
+  ctx.translate(x, y);
+  // Body shadow
+  ctx.fillStyle = "rgba(0,0,0,0.3)";
+  ctx.beginPath();
+  ctx.ellipse(0.05, 0.06, R * (1 + fall * 0.9), R * 0.95, away, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.rotate(away);
+  // Lying along the blow: feet towards where it came from, head away.
+  const len = 0.6 + 0.4 * fall;
+  ctx.lineCap = "round";
+  for (const sgn of [-1, 1]) {
+    // Legs, splayed
+    ctx.strokeStyle = tint(shade(p.color, -0.45));
+    ctx.lineWidth = R * 0.36;
+    const fx = -R * (0.8 + 0.9 * fall);
+    const fy = sgn * R * (0.3 + 0.25 * fall);
+    ctx.beginPath();
+    ctx.moveTo(-R * 0.6, sgn * R * 0.22);
+    ctx.lineTo(fx, fy);
+    ctx.stroke();
+    ctx.fillStyle = "#2a2018";
+    ctx.beginPath();
+    ctx.ellipse(fx - R * 0.1, fy, R * 0.28, R * 0.19, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Arms flung out
+    ctx.strokeStyle = tint(shade(p.color, -0.3));
+    ctx.lineWidth = R * 0.3;
+    const hx = R * (0.55 + 0.25 * fall);
+    const hy = sgn * R * (0.55 + 0.75 * fall);
+    ctx.beginPath();
+    ctx.moveTo(R * 0.35, sgn * R * 0.45);
+    ctx.lineTo(hx, hy);
+    ctx.stroke();
+    ctx.fillStyle = tint("#e0b48a");
+    ctx.beginPath();
+    ctx.arc(hx, hy, R * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.lineCap = "butt";
+  // Body and pack (seen from above, on their back: the pack is underneath)
+  ctx.fillStyle = tint(shade(p.color, -0.15));
+  ctx.strokeStyle = "rgba(0,0,0,0.6)";
+  ctx.lineWidth = 0.04;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, R * 0.78 * len, R * 0.66, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Head (bare: the helmet has come off) — or still helmeted when burnt
+  const hx = R * (0.55 + 0.45 * fall);
+  if (burnt) {
+    ctx.fillStyle = tint("#4b5530");
+    ctx.beginPath();
+    ctx.arc(hx, 0, R * 0.48, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = "#e0b48a";
+    ctx.beginPath();
+    ctx.arc(hx, 0, R * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#3a2a1a"; // hair
+    ctx.beginPath();
+    ctx.arc(hx + R * 0.08, 0, R * 0.3, -Math.PI / 2, Math.PI / 2);
     ctx.fill();
   }
   ctx.restore();
 
-  if (!hidden) {
-    // Energy bar under the soldier.
-    const bw = 0.62;
-    const by = p.y + R * up + 0.1;
-    ctx.fillStyle = "rgba(0,0,0,0.6)";
-    ctx.fillRect(p.x - bw / 2 - 0.02, by - 0.02, bw + 0.04, 0.1);
-    const e = p.energy / MAX_ENERGY;
-    ctx.fillStyle = e > 0.5 ? "#7dff6b" : e > 0.25 ? "#ffd23d" : "#ff4d4d";
-    ctx.fillRect(p.x - bw / 2, by, bw * e, 0.06);
-  }
-  if (p.shield > 0) {
-    ctx.strokeStyle = "rgba(255,255,255,0.7)";
+  if (!burnt) {
+    // The helmet pops off and rolls away to one side, wobbling to a stop.
+    const ha = Math.atan2(d.dy, d.dx) + side * (0.5 + rand(3) * 0.6);
+    const hd = Math.min(glide(2.6, 3.5, t), freeRun(s, x, y, ha, 0.75) - 0.1);
+    const hxw = x + Math.cos(ha) * (R * 1.1 + Math.max(0, hd));
+    const hyw = y + Math.sin(ha) * (R * 1.1 + Math.max(0, hd));
+    ctx.save();
+    ctx.translate(hxw, hyw);
+    ctx.fillStyle = "rgba(0,0,0,0.3)";
+    ctx.beginPath();
+    ctx.ellipse(0.03, 0.04, R * 0.5, R * 0.44, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.rotate(glide(side * 14, 3.5, t));
+    ctx.fillStyle = "#4b5530";
+    ctx.strokeStyle = "rgba(0,0,0,0.6)";
     ctx.lineWidth = 0.04;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, R * up * 1.5, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, R * 0.5, R * 0.44, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.stroke();
+    ctx.strokeStyle = p.color;
+    ctx.lineWidth = 0.05;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, R * 0.34, R * 0.3, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(0,0,0,0.35)"; // the inside, as it lies tipped over
+    ctx.beginPath();
+    ctx.ellipse(R * 0.08, 0, R * 0.22, R * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    // The gun drops and skids off the other way.
+    const gun = GUN[p.weapon];
+    const ga = Math.atan2(d.dy, d.dx) - side * (0.9 + rand(4) * 0.5);
+    const gd = Math.min(glide(1.6, 5, t), freeRun(s, x, y, ga, 0.4) - 0.05);
+    ctx.save();
+    ctx.translate(x + Math.cos(ga) * (R * 1.2 + Math.max(0, gd)), y + Math.sin(ga) * (R * 1.2 + Math.max(0, gd)));
+    ctx.rotate(ga + glide(-side * 6, 5, t));
+    ctx.fillStyle = gun.color;
+    ctx.fillRect(-(gun.len + R * 0.4) / 2, -gun.wid / 2, gun.len + R * 0.4, gun.wid);
+    ctx.restore();
+  } else {
+    // Smoke curling up and embers drifting off.
+    for (let k = 0; k < 6; k++) {
+      const ph = (t * 0.9 + rand(80 + k)) % 1;
+      ctx.fillStyle = `rgba(150,145,140,${0.55 * (1 - ph)})`;
+      ctx.beginPath();
+      ctx.arc(x + (rand(90 + k) - 0.5) * 0.4 + Math.sin(t * 3 + k) * 0.08, y - ph * 1.1, R * (0.3 + ph * 0.7), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let k = 0; k < 5; k++) {
+      const ph = (t * 1.4 + rand(100 + k)) % 1;
+      ctx.fillStyle = `rgba(255,${140 + Math.round(80 * (1 - ph))},40,${1 - ph})`;
+      ctx.fillRect(x + (rand(110 + k) - 0.5) * 0.5, y - ph * 0.7, 0.05, 0.05);
+    }
   }
 }
 
@@ -2317,15 +2822,16 @@ function drawBlasts(ctx: CanvasRenderingContext2D, s: BattleState) {
   }
 }
 
-function drawTexts(ctx: CanvasRenderingContext2D, s: BattleState) {
+function drawTexts(ctx: CanvasRenderingContext2D, s: BattleState, zones: Zone[]) {
   for (const t of s.texts) {
     const p = s.soldiers[t.player];
+    const rot = zones[t.player].rot;
     const k = t.age / 1.6;
     ctx.save();
     // Face the player it's for, and float away from them.
-    const dir = t.player === 0 ? -1 : 1;
-    ctx.translate(p.x, p.y + dir * (0.7 + k * 0.5));
-    if (t.player === 1) ctx.rotate(Math.PI);
+    const off = 0.7 + k * 0.5;
+    ctx.translate(p.x + Math.sin(rot) * off, p.y - Math.cos(rot) * off);
+    ctx.rotate(rot);
     ctx.globalAlpha = Math.min(1, (1 - k) * 2);
     ctx.font = "900 0.42px system-ui, sans-serif";
     ctx.textAlign = "center";
@@ -2457,31 +2963,33 @@ export function drawPickupIcon(ctx: CanvasRenderingContext2D, kind: PickupKind |
 /* Control zones (screen px)                                           */
 /* ------------------------------------------------------------------ */
 
-function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, sticks: SticksView) {
+function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, z: Zone, sticks: SticksView) {
   const p = s.soldiers[i];
-  const z = zoneHeight(s);
+  const thin = isThin(z);
+  const L = z.len;
+  const D = z.depth;
   ctx.save();
-  if (i === 0) ctx.translate(0, s.h - z);
-  else {
-    ctx.translate(s.w, z);
-    ctx.rotate(Math.PI);
-  }
-  const g = ctx.createLinearGradient(0, z, 0, 0);
+  ctx.translate(z.x, z.y);
+  ctx.rotate(z.rot);
+  const g = ctx.createLinearGradient(0, D, 0, 0);
   g.addColorStop(0, hexAlpha(p.color, 0.16));
   g.addColorStop(1, hexAlpha(p.color, 0.04));
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, s.w, z);
+  ctx.fillRect(0, 0, L, D);
 
-  // HUD: lives and energy on the left, the weapon button on the right.
-  const row = z * 0.11;
-  const fs = Math.max(10, Math.min(z * 0.095, s.w * 0.038));
+  // HUD: lives and energy, and the weapon button. Across the ends they sit
+  // side by side along the field; a side strip stacks them in its middle.
+  const hd = hudDepth(z);
+  const fs = thin ? Math.max(9, Math.min(D * 0.19, 13)) : Math.max(10, Math.min(hd * 0.095, L * 0.038));
   const hr = fs * 0.5;
+  const row = thin ? D * 0.2 : hd * 0.11;
+  const hx = thin ? thinHud(z).x0 : L * 0.04;
   for (let k = 0; k < s.config.lives; k++) {
-    drawHeart(ctx, s.w * 0.04 + hr + k * hr * 2.3, row, hr, k < p.lives ? p.color : "rgba(255,255,255,0.15)");
+    drawHeart(ctx, hx + hr + k * hr * 2.3, row, hr, k < p.lives ? p.color : "rgba(255,255,255,0.15)");
   }
-  const bx = s.w * 0.04;
-  const bw = s.w * 0.46;
-  const by = row + fs * 0.95;
+  const bx = thin ? hx + s.config.lives * hr * 2.3 + fs * 0.4 : L * 0.04;
+  const bw = thin ? thinHud(z).x1 - bx : L * 0.46;
+  const by = thin ? row : row + fs * 0.95;
   ctx.fillStyle = "rgba(255,255,255,0.12)";
   ctx.beginPath();
   ctx.roundRect(bx, by - fs * 0.28, bw, fs * 0.56, fs * 0.28);
@@ -2503,7 +3011,7 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, stic
   }
 
   // Weapon button: what's in hand, plus everything carried (tap to switch).
-  const wb = weaponButtonLocal(s);
+  const wb = weaponButtonLocal(z);
   const list = carried(p);
   ctx.fillStyle = "rgba(255,255,255,0.07)";
   ctx.strokeStyle = list.length > 1 ? hexAlpha(p.color, 0.8) : "rgba(255,255,255,0.15)";
@@ -2512,8 +3020,11 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, stic
   ctx.roundRect(wb.x, wb.y, wb.w, wb.h, fs * 0.6);
   ctx.fill();
   ctx.stroke();
+  // One row in a side strip (name, then the carried icons at the far end);
+  // two rows across the ends.
+  const nameY = wb.y + wb.h * (thin ? 0.5 : 0.33);
   ctx.save();
-  ctx.translate(wb.x + fs * 1.2, wb.y + wb.h * 0.33);
+  ctx.translate(wb.x + fs * 1.2, nameY);
   drawPickupIcon(ctx, p.weapon === "pistol" ? "pistol" : p.weapon, fs * 0.75);
   ctx.restore();
   ctx.font = `800 ${fs}px system-ui, sans-serif`;
@@ -2521,50 +3032,60 @@ function drawZone(ctx: CanvasRenderingContext2D, s: BattleState, i: number, stic
   ctx.textBaseline = "middle";
   ctx.fillStyle = "rgba(255,255,255,0.9)";
   const ammo = p.ammo === Infinity ? "∞" : String(p.ammo);
-  ctx.fillText(`${WEAPONS[p.weapon].name.toUpperCase()} ${ammo}`, wb.x + fs * 2.2, wb.y + wb.h * 0.33);
+  ctx.fillText(`${WEAPONS[p.weapon].name.toUpperCase()} ${ammo}`, wb.x + fs * 2.2, nameY);
   // Carried weapons as little icons, the one in hand highlighted.
-  list.forEach((w, k) => {
-    const cx = wb.x + fs * 1.2 + k * fs * 1.75;
-    const cy = wb.y + wb.h * 0.74;
+  const slots = thin && list.length > 1 ? list : thin ? [] : list;
+  slots.forEach((w, k) => {
+    const cx = thin ? wb.x + wb.w - fs * 0.9 - (list.length - 1 - k) * fs * 1.5 : wb.x + fs * 1.2 + k * fs * 1.75;
+    const cy = thin ? nameY : wb.y + wb.h * 0.74;
     if (w === p.weapon) {
       ctx.fillStyle = hexAlpha(p.color, 0.45);
       ctx.beginPath();
-      ctx.arc(cx, cy, fs * 0.75, 0, Math.PI * 2);
+      ctx.arc(cx, cy, fs * (thin ? 0.65 : 0.75), 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.save();
     ctx.translate(cx, cy);
     ctx.globalAlpha = w === p.weapon ? 1 : 0.6;
-    drawPickupIcon(ctx, w === "pistol" ? "pistol" : w, fs * 0.55);
+    drawPickupIcon(ctx, w === "pistol" ? "pistol" : w, fs * (thin ? 0.48 : 0.55));
     ctx.restore();
   });
-  if (list.length > 1) {
+  if (list.length > 1 && !thin) {
     ctx.textAlign = "right";
     ctx.font = `900 ${fs * 1.2}px system-ui, sans-serif`;
     ctx.fillStyle = p.color;
     ctx.fillText("⇄", wb.x + wb.w - fs * 0.5, wb.y + wb.h * 0.72);
   }
+  const homes = stickHomesLocal(z);
   if (p.duck && p.down <= 0) {
     ctx.textAlign = "center";
     ctx.font = `900 ${fs * 0.85}px system-ui, sans-serif`;
     ctx.fillStyle = "#ffd23d";
-    ctx.fillText("▼ DUCKING", s.w * 0.25, z * 0.33);
+    ctx.fillText("▼ CRAWLING", homes.move.x, thin ? D * 0.12 : hd * 0.33);
   }
 
-  if (p.down > 0 && !p.out) {
+  // Down or out: say so where the sticks would be.
+  if (p.down > 0 || p.out) {
     ctx.textAlign = "center";
     ctx.font = `900 ${fs * 1.3}px system-ui, sans-serif`;
-    ctx.fillStyle = "#ffd23d";
-    ctx.fillText(`Back in ${Math.ceil(p.down)}…`, s.w / 2, z * 0.6);
+    ctx.fillStyle = p.out ? "#ff4d4d" : "#ffd23d";
+    const text = p.out ? "OUT" : `Back in ${Math.ceil(p.down)}…`;
+    if (thin) {
+      ctx.fillText(text, homes.move.x, D * 0.55);
+      ctx.fillText(text, homes.aim.x, D * 0.55);
+    } else ctx.fillText(text, L / 2, D * 0.6);
   }
   ctx.restore();
 
-  // Sticks (screen space; the same for both players).
+  // Sticks (screen space, so a drag means the same direction for everyone).
   if (p.down > 0 || p.out) return;
-  const homes = stickHomes(s, i);
   const R = stickRadius(s);
-  drawStick(ctx, sticks.move, homes.move, R, p.color, "MOVE", i === 1, "2× JUMP · 3× DUCK");
-  drawStick(ctx, sticks.aim, homes.aim, R, p.color, p.weapon === "grenade" ? "AIM · LET GO" : "AIM + FIRE", i === 1);
+  // A side strip is too narrow for the full ring at rest; it grows when touched.
+  const rest = thin ? Math.min(R, D * 0.46) : R;
+  const move = toScreen(z, homes.move.x, homes.move.y);
+  const aim = toScreen(z, homes.aim.x, homes.aim.y);
+  drawStick(ctx, sticks.move, move, R, rest, p.color, "MOVE", z.rot, "2× JUMP · 3× CRAWL");
+  drawStick(ctx, sticks.aim, aim, R, rest, p.color, p.weapon === "grenade" ? "AIM · LET GO" : "AIM + FIRE", z.rot);
 }
 
 function drawStick(
@@ -2572,39 +3093,41 @@ function drawStick(
   st: StickView | null,
   home: { x: number; y: number },
   R: number,
+  rest: number,
   color: string,
   label: string,
-  flipped = false,
+  rot: number,
   hint?: string,
 ) {
   const ox = st ? st.ox : home.x;
   const oy = st ? st.oy : home.y;
+  const r = st ? R : rest;
   ctx.fillStyle = st ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.04)";
   ctx.strokeStyle = st ? hexAlpha(color, 0.9) : "rgba(255,255,255,0.18)";
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(ox, oy, R, 0, Math.PI * 2);
+  ctx.arc(ox, oy, r, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
   const kx = st ? st.kx : ox;
   const ky = st ? st.ky : oy;
   ctx.fillStyle = st ? color : hexAlpha(color, 0.45);
   ctx.beginPath();
-  ctx.arc(kx, ky, R * 0.42, 0, Math.PI * 2);
+  ctx.arc(kx, ky, r * 0.42, 0, Math.PI * 2);
   ctx.fill();
   if (!st) {
     ctx.save();
     ctx.translate(ox, oy);
-    if (flipped) ctx.rotate(Math.PI);
-    ctx.font = `800 ${Math.max(9, R * 0.2)}px system-ui, sans-serif`;
+    ctx.rotate(rot);
+    ctx.font = `800 ${Math.max(9, r * 0.2)}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "rgba(255,255,255,0.55)";
-    ctx.fillText(label, 0, R * 0.7);
+    ctx.fillText(label, 0, r * 0.7);
     if (hint) {
-      ctx.font = `700 ${Math.max(8, R * 0.15)}px system-ui, sans-serif`;
+      ctx.font = `700 ${Math.max(8, r * 0.15)}px system-ui, sans-serif`;
       ctx.fillStyle = "rgba(255,255,255,0.4)";
-      ctx.fillText(hint, 0, -R * 0.68);
+      ctx.fillText(hint, 0, -r * 0.68);
     }
     ctx.restore();
   }
@@ -2619,14 +3142,21 @@ function drawHeart(ctx: CanvasRenderingContext2D, x: number, y: number, r: numbe
   ctx.fill();
 }
 
-function drawCountdown(ctx: CanvasRenderingContext2D, s: BattleState) {
+function drawCountdown(ctx: CanvasRenderingContext2D, s: BattleState, zones: Zone[]) {
   const n = Math.ceil(s.countdown);
-  const text = n > 0 ? String(n) : "FIGHT!";
-  const fs = Math.min(s.w * 0.22, s.h * 0.12);
-  for (const flip of [false, true]) {
+  // One copy facing each player; with four round the middle they must stay short.
+  const crowd = zones.length > 2;
+  const text = n > 0 ? String(n) : crowd ? "GO!" : "FIGHT!";
+  const fs = crowd ? Math.min(s.w * 0.13, s.h * 0.07) : Math.min(s.w * 0.22, s.h * 0.12);
+  const v = view(s);
+  const cx = v.ox + (v.tile * COLS) / 2;
+  const cy = v.oy + (v.tile * ROWS) / 2;
+  const d = fs * (crowd ? 1.3 : 0.7);
+  for (const z of zones) {
     ctx.save();
-    ctx.translate(s.w / 2, s.h / 2 + (flip ? -fs * 0.7 : fs * 0.7));
-    if (flip) ctx.rotate(Math.PI);
+    // Nearer the player it's for.
+    ctx.translate(cx - Math.sin(z.rot) * d, cy + Math.cos(z.rot) * d);
+    ctx.rotate(z.rot);
     ctx.font = `900 ${fs}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -2642,6 +3172,13 @@ function drawCountdown(ctx: CanvasRenderingContext2D, s: BattleState) {
 /* ------------------------------------------------------------------ */
 /* Colour helpers                                                      */
 /* ------------------------------------------------------------------ */
+
+/** Blend two hex colours (k = 0 → a, 1 → b). */
+function mix(a: string, b: string, k: number): string {
+  const ca = a.startsWith("rgb") ? a.match(/\d+/g)!.map(Number) : [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
+  const cb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
+  return `rgb(${ca.map((v, i) => Math.round(v + (cb[i] - v) * k)).join(",")})`;
+}
 
 function hexAlpha(hex: string, a: number): string {
   const n = parseInt(hex.slice(1), 16);

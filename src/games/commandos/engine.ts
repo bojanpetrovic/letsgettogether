@@ -1,14 +1,16 @@
 /**
  * Commando Clash — pure game logic (no React, no DOM).
  *
- * Two commandos fight on a top-down battlefield, measured in tiles (see
- * maps.ts). Each has an energy bar and a few lives: run out of energy and you
+ * Two to four commandos fight on a top-down battlefield, measured in tiles
+ * (see maps.ts). Last one standing wins. Each has an energy bar and a few lives: run out of energy and you
  * lose a life and respawn. Weapons and med kits appear around the map.
  *
  * Height matters: low cover (crates, sandbags, rocks, barrels) stops shots
  * fired from its own level or below, but a commando on high ground or up a
  * watchtower shoots straight over it. Jump over low cover and down drops;
- * duck to take full cover behind it or in a trench.
+ * duck to take full cover behind it or in a trench. Low walls are only
+ * waist high: shots fly over them, so they only hide a commando lying flat
+ * right behind one (who can't shoot through it either).
  *
  * The sniper is aimed with a crosshair you move freely (direction and
  * distance) up to whatever blocks the shot; letting go fires at it. A
@@ -18,7 +20,11 @@
 
 import { buildMap, COLS, MAPS, ROWS, type Spawn, type Theme, type Tile } from "./maps";
 
+export type PlayerCount = 2 | 3 | 4;
+
 export interface BattleConfig {
+  /** 2: across the phone. 3–4: also from the left and right sides. */
+  players: PlayerCount;
   mapId: string;
   lives: number;
   /** What both commandos start (and respawn) with. Pistol is the normal game. */
@@ -28,7 +34,13 @@ export interface BattleConfig {
 export const COMMANDOS = [
   { name: "Red", color: "#ff4d6d" }, // bottom of the screen
   { name: "Blue", color: "#3d9bff" }, // top, controls rotated 180°
+  { name: "Yellow", color: "#ffd23d" }, // left side (3–4 players)
+  { name: "Green", color: "#4fe08a" }, // right side (4 players)
 ];
+
+/** Where each player sits, by player index. */
+export type Seat = "bottom" | "top" | "left" | "right";
+export const SEATS: Seat[] = ["bottom", "top", "left", "right"];
 
 export interface Vec {
   x: number;
@@ -117,7 +129,24 @@ export interface Soldier {
   burn: number;
   /** Shield points: soak up most of each hit until they run out. */
   armor: number;
+  /** How they last went down (for the death animation). */
+  death: Death | null;
 }
+
+/** What killed a commando: shot (knocked back), blown up, or burnt in lava. */
+export interface Death {
+  kind: "shot" | "blast" | "burn";
+  /** Direction the blow pushed them (unit vector). */
+  dx: number;
+  dy: number;
+  weapon: WeaponId | null;
+  /** When and where. */
+  at: number;
+  x: number;
+  y: number;
+}
+
+type Blow = Pick<Death, "kind" | "dx" | "dy" | "weapon">;
 
 export interface Controls {
   /** Move stick, -1…1 each axis (screen directions). */
@@ -152,6 +181,10 @@ export interface Bullet {
   /** Previous position, for drawing the streak. */
   px: number;
   py: number;
+  /** Fired lying down: stopped by the first low wall in the way. */
+  low: boolean;
+  /** Distance flown when it last passed over a low wall. */
+  wallAt: number;
 }
 
 export interface Grenade {
@@ -209,7 +242,7 @@ export type BattleEvent =
   | { type: "boom"; size: number }
   | { type: "pickup"; kind: PickupKind }
   | { type: "empty" }
-  | { type: "down"; player: number }
+  | { type: "down"; player: number; kind: Death["kind"] }
   | { type: "respawn" }
   | { type: "win" }
   | { type: "jump" }
@@ -262,11 +295,15 @@ export const RADIUS = 0.3;
 const RUN_SPEED = 3;
 const WATER_SLOW = 0.5;
 const LADDER_SLOW = 0.7;
-const RESPAWN_TIME = 2.2;
+export const RESPAWN_TIME = 2.2;
 const JUMP_TIME = 0.5;
 const DUCK_SPEED = 0.45;
 /** Damage taken while ducking out in the open. */
 const DUCK_DAMAGE = 0.7;
+/** Lying flat this close (tiles) behind a low wall, it covers you. */
+const WALL_HUG = 1.3;
+/** Blast damage that still gets to you lying behind a low wall. */
+const WALL_BLAST = 0.3;
 /** How quickly footing takes hold (1/s): instant-ish normally, skating on ice. */
 const GRIP = 16;
 const ICE_GRIP = 1.6;
@@ -305,20 +342,110 @@ const PICKUP_WEIGHTS: [PickupKind, number][] = [
 /* Layout                                                              */
 /* ------------------------------------------------------------------ */
 
-/** Height of each player's control zone. */
-export const zoneHeight = (s: { h: number }) => s.h * 0.19;
+/**
+ * A player's control strip along their edge of the phone. Its local frame
+ * reads the right way up for that player: x runs along the edge from their
+ * left to their right (0…len), y from the battlefield out to their edge
+ * (0…depth). (x, y, rot) place that frame's origin on screen.
+ */
+export interface Zone {
+  seat: Seat;
+  x: number;
+  y: number;
+  rot: number;
+  len: number;
+  depth: number;
+}
+
+export interface Layout {
+  /** Tile size and the battlefield's top-left corner (px). */
+  tile: number;
+  ox: number;
+  oy: number;
+  /** One per player, by player index. */
+  zones: Zone[];
+}
+
+type Screen = { w: number; h: number; config: { players: number } };
+
+/** Two players: a strip across each end. Their depth, as a share of the height. */
+const END_ZONE = 0.19;
+/** Three or four players: the side strips' depth (share of the width) and the ends' least depth. */
+const SIDE_ZONE = 0.15;
+const MIN_END_ZONE = 0.15;
+
+/** Where the battlefield and each player's controls go on this screen. */
+export function layout(s: Screen): Layout {
+  const { w, h } = s;
+  if (s.config.players <= 2) {
+    const z = h * END_ZONE;
+    const fieldH = h - 2 * z;
+    const tile = Math.min(w / COLS, fieldH / ROWS);
+    return {
+      tile,
+      ox: (w - tile * COLS) / 2,
+      oy: z + (fieldH - tile * ROWS) / 2,
+      zones: [
+        { seat: "bottom", x: 0, y: h - z, rot: 0, len: w, depth: z },
+        { seat: "top", x: w, y: z, rot: Math.PI, len: w, depth: z },
+      ],
+    };
+  }
+  // The side players get strips the full height of the phone; the ends get
+  // whatever is above and below the battlefield, between the side strips.
+  const four = s.config.players >= 4;
+  const left = w * SIDE_ZONE;
+  const right = four ? w * SIDE_ZONE : w * 0.015;
+  const tile = Math.min((w - left - right) / COLS, (h - 2 * h * MIN_END_ZONE) / ROWS);
+  const ox = left + (w - left - right - tile * COLS) / 2;
+  const oy = (h - tile * ROWS) / 2;
+  const fieldR = ox + tile * COLS;
+  const a = ox;
+  const b = four ? fieldR : w;
+  const zones: Zone[] = [
+    { seat: "bottom", x: a, y: h - oy, rot: 0, len: b - a, depth: oy },
+    { seat: "top", x: b, y: oy, rot: Math.PI, len: b - a, depth: oy },
+    { seat: "left", x: ox, y: 0, rot: Math.PI / 2, len: h, depth: ox },
+  ];
+  if (four) zones.push({ seat: "right", x: fieldR, y: h, rot: -Math.PI / 2, len: h, depth: w - fieldR });
+  return { tile, ox, oy, zones };
+}
 
 /** Where the battlefield is drawn: tile size and top-left corner (px). */
-export function view(s: { w: number; h: number }) {
-  const z = zoneHeight(s);
-  const fieldH = s.h - 2 * z;
-  const tile = Math.min(s.w / COLS, fieldH / ROWS);
-  return {
-    tile,
-    ox: (s.w - tile * COLS) / 2,
-    oy: z + (fieldH - tile * ROWS) / 2,
-  };
+export function view(s: Screen) {
+  const { tile, ox, oy } = layout(s);
+  return { tile, ox, oy };
 }
+
+/** A screen point in a zone's local frame. */
+export function toLocal(z: Zone, x: number, y: number) {
+  const dx = x - z.x;
+  const dy = y - z.y;
+  const c = Math.cos(z.rot);
+  const n = Math.sin(z.rot);
+  return { x: dx * c + dy * n, y: -dx * n + dy * c };
+}
+
+/** A point in a zone's local frame on screen. */
+export function toScreen(z: Zone, x: number, y: number) {
+  const c = Math.cos(z.rot);
+  const n = Math.sin(z.rot);
+  return { x: z.x + x * c - y * n, y: z.y + x * n + y * c };
+}
+
+/** Whose control strip a screen point is in, and where in it. */
+export function zoneAt(s: Screen, x: number, y: number) {
+  const zones = layout(s).zones;
+  for (let player = 0; player < zones.length; player++) {
+    const q = toLocal(zones[player], x, y);
+    const z = zones[player];
+    if (q.x >= 0 && q.x <= z.len && q.y >= 0 && q.y <= z.depth) return { player, zone: z, local: q };
+  }
+  return null;
+}
+
+/** Long thin side strips get a different HUD arrangement. */
+export const isThin = (z: Zone) => z.depth < z.len * 0.2;
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
@@ -337,8 +464,8 @@ export function createBattle(config: BattleConfig, w: number, h: number): Battle
     night: def.night ?? false,
     crateHp: map.tiles.map((t) => (t === "c" ? CRATE_HP : 0)),
     spawns: map.spawns,
-    soldiers: [0, 1].map((i) => newSoldier(i, config.lives, config.startWeapon ?? "pistol")),
-    controls: [newControls(), newControls()],
+    soldiers: Array.from({ length: config.players }, (_, i) => newSoldier(i, config.lives, config.startWeapon ?? "pistol")),
+    controls: Array.from({ length: config.players }, newControls),
     bullets: [],
     grenades: [],
     pickups: [],
@@ -356,12 +483,14 @@ export function createBattle(config: BattleConfig, w: number, h: number): Battle
     winner: null,
     events: [{ type: "count" }],
   };
+  if (config.players >= 3) addSideStarts(s);
   for (const p of s.soldiers) {
     const sp = s.spawns.find((q) => q.player === p.index)!;
     p.x = sp.x;
     p.y = sp.y;
     p.z = levelAt(s, p.x, p.y);
-    p.facing = p.index === 0 ? -Math.PI / 2 : Math.PI / 2;
+    // Facing away from their own edge, into the battlefield.
+    p.facing = [-Math.PI / 2, Math.PI / 2, 0, Math.PI][p.index];
   }
   // A fair first handful of weapons (nobody needs a med kit yet).
   for (let k = 0; k < 2; k++) spawnPickupPair(s, false);
@@ -394,7 +523,35 @@ function newSoldier(index: number, lives: number, weapon: WeaponId): Soldier {
     out: false,
     burn: 0,
     armor: 0,
+    death: null,
   };
+}
+
+/**
+ * The maps only mark starts for the two ends. The side players start on
+ * open ground as near the middle of their edge as can be found; the map is
+ * symmetric under a half turn, so the right side's start mirrors the left's.
+ */
+function addSideStarts(s: BattleState) {
+  let best: { cx: number; cy: number } | null = null;
+  let bestD = Infinity;
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS / 2; cx++) {
+      if (s.tiles[cy * COLS + cx] !== "." || s.ground[cy * COLS + cx] !== 0) continue;
+      if (s.spawns.some((q) => Math.hypot(q.x - cx - 0.5, q.y - cy - 0.5) < 3)) continue;
+      // Not facing straight into a wall.
+      if (tileAt(s, cx + 1.5, cy + 0.5) === "#") continue;
+      // Close to the edge counts more than close to the middle row.
+      const d = cx + Math.abs(cy + 0.5 - ROWS / 2) * 0.8;
+      if (d < bestD) {
+        bestD = d;
+        best = { cx, cy };
+      }
+    }
+  }
+  const { cx, cy } = best ?? { cx: 0, cy: Math.floor(ROWS / 2) };
+  s.spawns.push({ x: cx + 0.5, y: cy + 0.5, player: 2 });
+  s.spawns.push({ x: COLS - cx - 0.5, y: ROWS - cy - 0.5, player: 3 });
 }
 
 const newControls = (): Controls => ({
@@ -431,6 +588,8 @@ function setTile(s: BattleState, cx: number, cy: number, t: Tile) {
 }
 
 const LOW_COVER = new Set<Tile>(["c", "s", "x"]);
+/** Things in the way on foot that a jump clears. */
+const HURDLES = new Set<Tile>(["c", "s", "x", "w"]);
 
 /** Height of what you stand on at a point: ground level, tower deck 2, ladder 1. */
 export function levelAt(s: BattleState, x: number, y: number): number {
@@ -454,7 +613,7 @@ export const shotLevel = (z: number) => (z >= 1.5 ? 2 : z >= 0.75 ? 1 : z <= -0.
 function boxBlocks(s: BattleState, p: Soldier, cx: number, cy: number): boolean {
   const t = tileAt(s, cx + 0.5, cy + 0.5);
   if (t === "#") return true;
-  if (LOW_COVER.has(t) && p.air <= 0) return true;
+  if (HURDLES.has(t) && p.air <= 0) return true;
   const diff = levelAt(s, cx + 0.5, cy + 0.5) - p.z;
   // A ladder lets you climb a whole level: onto it, or off it at either end
   // for as long as you're still touching it (the centre can already be over
@@ -486,7 +645,7 @@ export function lineOfFire(s: BattleState, p: Soldier, angle: number, range: num
     const px = p.x + dx * len;
     const py = p.y + dy * len;
     const t = tileAt(s, px, py);
-    const low = t === "c" || t === "s" || t === "x" || t === "o";
+    const low = t === "c" || t === "s" || t === "x" || t === "o" || (t === "w" && p.duck);
     if (t === "#" || (low && len > 0.4 && level <= levelAt(s, px, py))) break;
     if (t === "Y" && Math.hypot(px - Math.floor(px) - 0.5, py - Math.floor(py) - 0.5) < 0.3) break;
     len += 0.05;
@@ -501,6 +660,19 @@ export function wallBetween(s: BattleState, a: Vec, b: Vec): boolean {
   for (let i = 1; i < n; i++) {
     const t = i / n;
     if (tileAt(s, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) === "#") return true;
+  }
+  return false;
+}
+
+/** Is there a low wall between a blast and this soldier, close enough in front of them to hide behind? */
+function lowWallShields(s: BattleState, from: Vec, p: Soldier): boolean {
+  const d = Math.hypot(p.x - from.x, p.y - from.y);
+  const n = Math.max(1, Math.ceil(d / 0.1));
+  for (let i = 1; i < n; i++) {
+    const t = i / n;
+    const x = from.x + (p.x - from.x) * t;
+    const y = from.y + (p.y - from.y) * t;
+    if (tileAt(s, x, y) === "w" && d * (1 - t) < WALL_HUG) return true;
   }
   return false;
 }
@@ -672,7 +844,7 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
           size: 0.08,
         });
       }
-      hurt(s, p, LAVA_DMG, 1 - p.index);
+      hurt(s, p, LAVA_DMG, p.index, { kind: "burn", dx: Math.cos(p.facing), dy: Math.sin(p.facing), weapon: null });
       if (p.down > 0) return;
     }
   } else p.burn = BURN_TICK * 0.7; // stepping in bites almost at once
@@ -704,7 +876,12 @@ function updateSoldier(s: BattleState, p: Soldier, c: Controls, dt: number) {
 
 /** Commandos can't walk through each other. */
 function separate(s: BattleState) {
-  const [a, b] = s.soldiers;
+  for (let i = 0; i < s.soldiers.length; i++) {
+    for (let j = i + 1; j < s.soldiers.length; j++) push(s, s.soldiers[i], s.soldiers[j]);
+  }
+}
+
+function push(s: BattleState, a: Soldier, b: Soldier) {
   if (a.down > 0 || b.down > 0 || a.out || b.out || Math.abs(a.z - b.z) > 0.5) return;
   let dx = b.x - a.x;
   let dy = b.y - a.y;
@@ -806,6 +983,8 @@ function fire(s: BattleState, p: Soldier) {
       left: range,
       dist: 0,
       weapon: p.weapon,
+      low: p.duck,
+      wallAt: -Infinity,
     });
   }
   p.cooldown = w.rate;
@@ -940,18 +1119,37 @@ function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean 
     }
     return false;
   }
+  if (t === "w" && b.level <= under) {
+    // Waist high: a shot fired lying down hits it; anything else flies over.
+    if (b.low) {
+      sparks(s, lx, ly, "#ffe08a", 3);
+      s.events.push({ type: "ricochet" });
+      return false;
+    }
+    b.wallAt = b.dist;
+  }
   for (const p of s.soldiers) {
     if (p.index === b.owner || p.down > 0 || p.out) continue;
     if (Math.hypot(p.x - b.x, p.y - b.y) > RADIUS + 0.06) continue;
+    if (p.duck && b.dist - b.wallAt < WALL_HUG) {
+      // Flat behind the low wall it just flew over: it goes over their head.
+      // (Rockets clip the top of the wall and blow up there.)
+      if (rocket) {
+        explode(s, b.x, b.y, WEAPONS.rocket.radius!, b.dmg, b.owner);
+        return false;
+      }
+      continue;
+    }
     if (rocket) {
       explode(s, b.x, b.y, WEAPONS.rocket.radius!, b.dmg, b.owner);
       return false;
     }
+    const sp = Math.hypot(b.vx, b.vy);
+    const blow: Blow = { kind: "shot", dx: b.vx / sp, dy: b.vy / sp, weapon: b.weapon };
     let mult = p.z >= 1.5 && b.level < 2 ? TOWER_COVER : 1;
     if (p.duck) {
       // Ducked behind low cover (on the side the shot comes from), or down in
       // a trench under ground-level fire: fully covered.
-      const sp = Math.hypot(b.vx, b.vy);
       const fx = p.x - (b.vx / sp) * 0.75;
       const fy = p.y - (b.vy / sp) * 0.75;
       const ft = tileAt(s, fx, fy);
@@ -964,7 +1162,7 @@ function bulletStep(s: BattleState, b: Bullet, lx: number, ly: number): boolean 
       }
       mult *= DUCK_DAMAGE;
     }
-    hurt(s, p, b.dmg * mult, b.owner);
+    hurt(s, p, b.dmg * mult, b.owner, blow);
     sparks(s, b.x, b.y, "#ff3b3b", 4);
     return false;
   }
@@ -1022,7 +1220,9 @@ function explode(s: BattleState, x: number, y: number, radius: number, dmg: numb
     const d = Math.hypot(p.x - x, p.y - y);
     if (d > radius + RADIUS) continue;
     if (wallBetween(s, { x, y }, p)) continue;
-    hurt(s, p, dmg * (1 - 0.6 * Math.min(1, d / radius)) * (p.duck ? DUCK_DAMAGE : 1), owner);
+    const behind = p.duck && lowWallShields(s, { x, y }, p);
+    const blow: Blow = d > 1e-3 ? { kind: "blast", dx: (p.x - x) / d, dy: (p.y - y) / d, weapon: null } : { kind: "blast", dx: 0, dy: 1, weapon: null };
+    hurt(s, p, dmg * (1 - 0.6 * Math.min(1, d / radius)) * (p.duck ? DUCK_DAMAGE : 1) * (behind ? WALL_BLAST : 1), owner, blow);
   }
   // Crates and barrels caught in the blast.
   for (let cy = Math.floor(y - radius); cy <= Math.floor(y + radius); cy++) {
@@ -1067,7 +1267,7 @@ function igniteBarrel(s: BattleState, cx: number, cy: number, owner: number, del
   s.fuses.push({ x: cx + 0.5, y: cy + 0.5, t: delay, owner });
 }
 
-function hurt(s: BattleState, p: Soldier, dmg: number, from: number) {
+function hurt(s: BattleState, p: Soldier, dmg: number, from: number, blow: Blow) {
   if (p.shield > 0 || p.down > 0 || p.out || s.phase !== "fight") return;
   if (p.armor > 0) {
     // The shield takes most of the hit until it's worn through.
@@ -1086,38 +1286,47 @@ function hurt(s: BattleState, p: Soldier, dmg: number, from: number) {
   p.energy = 0;
   p.lives -= 1;
   p.down = RESPAWN_TIME;
-  s.events.push({ type: "down", player: p.index });
-  for (let k = 0; k < 14; k++) {
-    const a = Math.random() * Math.PI * 2;
+  p.death = { ...blow, at: s.time, x: p.x, y: p.y };
+  s.events.push({ type: "down", player: p.index, kind: blow.kind });
+  // Scraps of uniform: a burst when blown up, a few flung back when shot.
+  const blast = blow.kind === "blast";
+  for (let k = 0; k < (blast ? 22 : 10); k++) {
+    const a = blast ? Math.random() * Math.PI * 2 : Math.atan2(blow.dy, blow.dx) + (Math.random() - 0.5) * 1.4;
+    const v = (blast ? 2 + Math.random() * 3.5 : 1.2 + Math.random() * 2) * (blow.kind === "burn" ? 0.4 : 1);
     s.particles.push({
       x: p.x,
       y: p.y,
-      vx: Math.cos(a) * 2.5,
-      vy: Math.sin(a) * 2.5,
+      vx: Math.cos(a) * v,
+      vy: Math.sin(a) * v,
       age: 0,
-      life: 0.8,
-      color: p.color,
-      size: 0.1,
+      life: 0.6 + Math.random() * 0.5,
+      color: blow.kind === "burn" ? (k % 2 ? "#ff9f1c" : "#3a3a3a") : k % 3 === 0 ? "#3a3a3a" : p.color,
+      size: blast ? 0.06 + Math.random() * 0.08 : 0.07,
     });
   }
   if (p.lives <= 0) {
     p.out = true;
     say(s, p.index, "Out!", "#ff4d4d");
-    s.phase = "over";
-    s.winner = from === p.index ? 1 - p.index : from;
-    s.events.push({ type: "win" });
+    // Last one standing wins. (Once it's over nobody else can be hurt, so
+    // there's always someone left.)
+    const left = s.soldiers.filter((q) => !q.out);
+    if (left.length <= 1) {
+      s.phase = "over";
+      s.winner = left[0]?.index ?? from;
+      s.events.push({ type: "win" });
+    }
   } else {
     say(s, p.index, p.lives === 1 ? "Last life!" : `${p.lives} lives left`, "#ffd23d");
   }
 }
 
 function respawn(s: BattleState, p: Soldier) {
-  const foe = s.soldiers[1 - p.index];
-  // As far from the opponent as possible.
+  const foes = s.soldiers.filter((q) => q !== p && !q.out);
+  // As far from the nearest opponent as possible.
   let best = s.spawns[0];
   let bestD = -1;
   for (const sp of s.spawns) {
-    const d = Math.hypot(sp.x - foe.x, sp.y - foe.y);
+    const d = Math.min(Infinity, ...foes.map((q) => Math.hypot(sp.x - q.x, sp.y - q.y)));
     if (d > bestD) {
       bestD = d;
       best = sp;

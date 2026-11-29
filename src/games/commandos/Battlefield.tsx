@@ -10,11 +10,11 @@ import {
   step,
   view,
   WEAPONS,
-  zoneHeight,
+  zoneAt,
   type BattleConfig,
   type BattleState,
 } from "./engine";
-import { drawBattle, stickRadius, weaponButton, type StickView, type SticksView } from "./render";
+import { drawBattle, stickRadius, weaponButtonLocal, type StickView, type SticksView } from "./render";
 import { playBattleEvents } from "./sounds";
 
 interface Props {
@@ -25,7 +25,8 @@ interface Props {
 
 export function Battlefield({ config, onChangeSetup, onQuit }: Props) {
   return (
-    // Both top corners hold Blue's sticks, so pause sits top-centre.
+    // Both top corners hold Blue's sticks (and the left and right strips
+    // run the full height with 3–4 players), so pause sits top-centre.
     <GameShell onChangeSetup={onChangeSetup} onQuit={onQuit} pauseButton="top-center">
       {({ paused, pause, finish }) => (
         <Battle
@@ -103,7 +104,8 @@ function Battle({
     let reported = false;
     const grips = new Map<number, Grip>();
     // Sniper crosshair per player (tiles), while the aim stick is held.
-    const crosshair: ({ x: number; y: number } | null)[] = [null, null];
+    const players = config.players;
+    const crosshair: ({ x: number; y: number } | null)[] = Array.from({ length: players }, () => null);
     /** Keep the crosshair on the map, in range, and short of anything that would stop the shot. */
     const clampCrosshair = (s: BattleState, i: number, q: { x: number; y: number }) => {
       const p = s.soldiers[i];
@@ -115,10 +117,12 @@ function Battle({
     // Taps in a row on each player's MOVE stick: 2 = jump, 3 = duck. A
     // double tap only jumps once it's clear no third tap is coming (or the
     // second touch turns into a hold or a drag), so ducking never hops first.
-    const taps = [
-      { count: 0, lastUp: -1e9, pressAt: 0, jumpAt: null as number | null },
-      { count: 0, lastUp: -1e9, pressAt: 0, jumpAt: null as number | null },
-    ];
+    const taps = Array.from({ length: players }, () => ({
+      count: 0,
+      lastUp: -1e9,
+      pressAt: 0,
+      jumpAt: null as number | null,
+    }));
     const jumpNow = (player: number) => {
       const tp = taps[player];
       tp.jumpAt = null;
@@ -164,17 +168,16 @@ function Battle({
       e.preventDefault();
       if (!state || pausedRef.current) return;
       const { x, y } = point(e);
-      const z = zoneHeight(state);
-      const player = y > state.h - z ? 0 : y < z ? 1 : -1;
-      if (player < 0) return;
-      const wb = weaponButton(state, player);
-      if (x >= wb.x && x <= wb.x + wb.w && y >= wb.y && y <= wb.y + wb.h) {
+      const hit = zoneAt(state, x, y);
+      if (!hit) return;
+      const { player, zone, local } = hit;
+      const wb = weaponButtonLocal(zone);
+      if (local.x >= wb.x && local.x <= wb.x + wb.w && local.y >= wb.y && local.y <= wb.y + wb.h) {
         state.controls[player].switchWeapon = true;
         return;
       }
-      // Each player's left half is MOVE, right half is AIM (Blue sits upside down).
-      const leftOfThem = player === 0 ? x < state.w / 2 : x > state.w / 2;
-      const stick = leftOfThem ? "move" : "aim";
+      // The half of the strip on each player's own left is MOVE, the right half AIM.
+      const stick = local.x < zone.len / 2 ? "move" : "aim";
       for (const g of grips.values()) if (g.player === player && g.stick === stick) return;
       const now = performance.now();
       if (stick === "move") {
@@ -277,16 +280,13 @@ function Battle({
     document.addEventListener("visibilitychange", onHidden);
 
     const sticksFor = (): SticksView[] => {
-      const out: SticksView[] = [
-        { move: null, aim: null },
-        { move: null, aim: null },
-      ];
+      const out: SticksView[] = Array.from({ length: players }, () => ({ move: null, aim: null }));
       for (const g of grips.values()) out[g.player][g.stick] = g.view;
       return out;
     };
 
     const syncControls = (s: BattleState, sticks: SticksView[]) => {
-      for (const i of [0, 1]) {
+      for (let i = 0; i < players; i++) {
         const c = s.controls[i];
         const mv = sticks[i].move;
         const am = sticks[i].aim;
@@ -305,7 +305,7 @@ function Battle({
       const dt = Math.min(1 / 30, (now - last) / 1000);
       last = now;
       if (!state) return;
-      for (const player of [0, 1]) {
+      for (let player = 0; player < players; player++) {
         const tp = taps[player];
         if (tp.jumpAt === null) continue;
         // No third tap came (or the second touch is being held): jump.

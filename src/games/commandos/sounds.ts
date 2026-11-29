@@ -98,6 +98,18 @@ export function playBattleEvents(events: BattleEvent[]) {
 
       case "down":
         sfx.tone({ freq: 420, to: 70, dur: 0.7, vol: 0.16, type: "sawtooth" });
+        if (e.kind === "shot") {
+          // Thud on the ground, then the helmet clanking away.
+          sfx.noise({ dur: 0.12, vol: 0.2, filter: "lowpass", freq: 300, delay: 0.3 });
+          [0.42, 0.58, 0.7].forEach((d, i) => sfx.tone({ freq: 1250 - i * 60, dur: 0.05, vol: 0.06 - i * 0.015, type: "square", delay: d }));
+        } else if (e.kind === "blast") {
+          // Bits raining down.
+          [0.35, 0.47, 0.55, 0.68, 0.8].forEach((d, i) =>
+            sfx.noise({ dur: 0.05, vol: 0.1, filter: "bandpass", freq: 900 + i * 350, q: 2, delay: d }),
+          );
+        } else {
+          sfx.noise({ dur: 0.9, vol: 0.12, filter: "highpass", freq: 2500 }); // sizzle
+        }
         break;
 
       case "respawn":
