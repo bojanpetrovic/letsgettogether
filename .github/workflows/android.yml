@@ -1,0 +1,81 @@
+# Builds the Android app (APK) on every push to main and publishes it as the
+# latest release, so a phone can always download the newest version from
+#   https://github.com/bojanpetrovic/letsgettogether/releases/latest/download/together.apk
+#
+# The APK is the exported web app (out/) packed with Capacitor (android/):
+# every game is inside it and it plays offline. It is signed with the key in
+# the ANDROID_KEYSTORE_* secrets, so each new build installs as an update over
+# the last one. Without those secrets it is signed with a throwaway debug key.
+name: Android app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build the web app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Copy it into the Android project
+        run: npx cap sync android
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: signing with a debug key, so this APK can't update one signed by another build."
+          fi
+
+      - name: Build the APK
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.${{ github.run_number }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Publish as the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk together.apk
+          gh release create "apk-${{ github.run_number }}" together.apk \
+            --target "${{ github.sha }}" \
+            --title "Together for Android (build ${{ github.run_number }})" \
+            --latest \
+            --notes "Let's Get Together games as an Android app. Every game is inside it, so it plays offline.
+
+          **Install:** open this page on the phone and tap **together.apk**. Android asks to allow installing apps from the browser the first time (Settings → *Install unknown apps*); allow it and tap **Install**. A newer build installs over the old one the same way.
+
+          Built from ${{ github.sha }}."
